@@ -85,6 +85,7 @@ class AppContainer(private val application: Application) {
         api = OkHttpAuthApi(BuildConfig.API_ORIGIN, deviceHeaders = appDeviceHeaders(application)),
         sessionStore = EncryptedSessionStore(application, json),
         emailStore = SharedPreferencesEmailStore(application),
+        forgetSimpleOneAccount = { owner -> simpleOneSessionStore.forget(owner) },
     )
 
     val autoRepository = AutoRepository(

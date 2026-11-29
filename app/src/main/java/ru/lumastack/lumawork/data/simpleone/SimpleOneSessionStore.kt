@@ -55,6 +55,14 @@ class EncryptedSimpleOneSessionStore(
         if (read(ownerUserId) != null) { encryptedStore.clear(); onSessionChanged() }
     }
 
+    fun forget(ownerUserId: String) {
+        clear(ownerUserId)
+        preferences.edit {
+            remove(usernameKey(ownerUserId))
+            remove("status_filter_${ownerUserId.sha256()}")
+        }
+    }
+
     override fun readUsername(ownerUserId: String): String =
         preferences.getString(usernameKey(ownerUserId), "").orEmpty()
 

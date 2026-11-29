@@ -89,6 +89,7 @@ internal fun AppSettingsSheet(session: AppSession, offline: Boolean, auth: AuthR
     onDismiss: () -> Unit, onOpenProfile: () -> Unit, onLogout: () -> Unit, onGsmProfileSaved: () -> Unit = {}) {
     var page by rememberSaveable(session.user.id) { mutableStateOf(SettingsPage.Root) }
     var logoutRequested by rememberSaveable { mutableStateOf(false) }
+    var deleteAccountRequested by remember(session.user.id) { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var addVehicle by rememberSaveable { mutableStateOf(false) }
     val snackbars = remember { SnackbarHostState() }
@@ -180,6 +181,12 @@ internal fun AppSettingsSheet(session: AppSession, offline: Boolean, auth: AuthR
                                                 Text(session.user.email)
                                             }
                                             SettingsGroupDivider(start = 16.dp)
+                                            TextButton(onClick = { deleteAccountRequested = true },
+                                                enabled = !busy && !offline, modifier = Modifier.fillMaxWidth()) {
+                                                Text("Удалить аккаунт и данные",
+                                                    color = if (busy || offline) LocalContentColor.current else MaterialTheme.colorScheme.error)
+                                            }
+                                            SettingsGroupDivider(start = 16.dp)
                                             TextButton(onClick = { logoutRequested = true }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
                                                 Text("Выйти", color = MaterialTheme.colorScheme.error)
                                             }
@@ -242,6 +249,11 @@ internal fun AppSettingsSheet(session: AppSession, offline: Boolean, auth: AuthR
             }
         }
     }
+    if (deleteAccountRequested) AccountDeletionDialog(
+        accountEmail = session.user.email,
+        onDelete = auth::deleteAccount,
+        onDismiss = { deleteAccountRequested = false },
+    )
     if (logoutRequested) AlertDialog(onDismissRequest = { logoutRequested = false }, title = { Text("Выйти из приложения?") },
         text = { Text("Для следующего входа понадобится код с почты.") },
         confirmButton = { TextButton(onClick = { logoutRequested = false; onLogout() }) { Text("Выйти") } },

@@ -490,6 +490,7 @@ private val previewAuthRepository by lazy {
             override suspend fun verifyCode(email: String, code: String) = current
             override suspend fun currentUser(token: String) = current.user
             override suspend fun logout(token: String) = Unit
+            override suspend fun deleteAccount(token: String, confirmationEmail: String) = Unit
             override suspend fun updateProfile(token: String, profile: UserProfile): AppUser {
                 current = current.copy(user = current.user.copy(profile = profile))
                 return current.user

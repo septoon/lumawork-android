@@ -17,6 +17,43 @@ import ru.lumastack.lumawork.domain.model.AppUser
 
 class AuthRepositoryTest {
     @Test
+    fun `account deletion rejects a different email before sending the request`() = runBlocking {
+        val api = FakeAuthApi()
+        val repository = repository(api, session())
+        val result = runCatching { repository.deleteAccount("other@example.com") }
+        assertEquals(true, result.isFailure)
+        assertNull(api.deletedAccount)
+        assertEquals("1", repository.session?.user?.id)
+    }
+
+    @Test
+    fun `successful deletion sends the signed in token and forgets the account`() = runBlocking {
+        val api = FakeAuthApi()
+        val store = FakeSessionStore(session())
+        val email = FakeEmailStore().apply { save("user@example.com") }
+        val forgottenAccounts = mutableListOf<String>()
+        val repository = AuthRepository(api, store, email) { forgottenAccounts.add(it) }
+
+        repository.deleteAccount(" User@Example.COM ")
+
+        assertEquals("token" to "user@example.com", api.deletedAccount)
+        assertEquals(listOf("1"), forgottenAccounts)
+        assertNull(store.read())
+        assertNull(repository.session)
+        assertEquals("", repository.rememberedEmail)
+    }
+
+    @Test
+    fun `failed deletion keeps the account signed in`() = runBlocking {
+        val cached = session()
+        val api = FakeAuthApi(accountDeletionError = IOException("offline"))
+        val repository = repository(api, cached)
+
+        assertEquals(true, runCatching { repository.deleteAccount(cached.user.email) }.isFailure)
+        assertSame(cached, repository.session)
+    }
+
+    @Test
     fun `GSM import merges fresh server profile and persists updated session`() = runBlocking {
         val api = FakeAuthApi()
         val remote = UserProfile(firstName = "Серверное имя", workEmail = "Keep@Example.COM", city = "Ялта", departmentTitle = "Dept")
@@ -132,6 +169,7 @@ class AuthRepositoryTest {
 }
 
 private class FakeAuthApi(
+    private val accountDeletionError: Exception? = null,
     private val currentUserError: Exception? = null,
     private val beforeProfileUpdate: suspend () -> Unit = {},
 ) : AuthApi {
@@ -156,6 +194,13 @@ private class FakeAuthApi(
     override suspend fun currentUser(token: String): AppUser {
         currentUserError?.let { throw it }
         return user
+    }
+
+    var deletedAccount: Pair<String, String>? = null
+
+    override suspend fun deleteAccount(token: String, confirmationEmail: String) {
+        accountDeletionError?.let { throw it }
+        deletedAccount = token to confirmationEmail
     }
 
     override suspend fun logout(token: String) = Unit

@@ -6,6 +6,8 @@ import ru.lumastack.lumawork.data.session.SessionStore
 import ru.lumastack.lumawork.domain.model.AppSession
 import ru.lumastack.lumawork.domain.model.AppUser
 import ru.lumastack.lumawork.domain.model.UserProfile
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
@@ -15,6 +17,7 @@ class AuthRepository(
     private val api: AuthApi,
     private val sessionStore: SessionStore,
     private val emailStore: RememberedEmailStore,
+    private val forgetSimpleOneAccount: (String) -> Unit = {},
 ) {
     private val mutableSession = MutableStateFlow(sessionStore.read())
     val sessionChanges = mutableSession.asStateFlow()
@@ -87,6 +90,24 @@ class AuthRepository(
         // A late response must never restore a session after logout or a different sign-in.
         if (session?.token != cached.token || user.id != cached.user.id) throw AuthFailure.Http(401, "Сессия изменилась. Войдите заново.")
         cached.copy(user = user).also(::saveSession)
+    }
+
+    suspend fun deleteAccount(confirmationEmail: String): Unit = userUpdateMutex.withLock {
+        val cached = session ?: throw AuthFailure.Http(401, "Войдите в аккаунт заново.")
+        val email = normalizeEmail(confirmationEmail)
+        if (email.isEmpty() || email != normalizeEmail(cached.user.email)) {
+            throw AuthFailure.Http(400, "Почта подтверждения не совпадает с почтой аккаунта.")
+        }
+        // Once confirmed, keep the server response and local sign-out together across UI disposal.
+        withContext(NonCancellable) {
+            api.deleteAccount(cached.token, email)
+            forgetSimpleOneAccount(cached.user.id)
+            val current = session
+            if (current == null || current.user.id == cached.user.id) {
+                emailStore.save("")
+                clearSession()
+            }
+        }
     }
 
     suspend fun logout() {

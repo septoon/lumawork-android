@@ -48,7 +48,7 @@ class AuthViewModel(private val repository: AuthRepository) : ViewModel() {
             repository.sessionChanges.collect { session ->
                 mutableState.update { current ->
                     if (current.phase != AuthPhase.Authenticated) current
-                    else if (session == null) AuthUiState(phase = AuthPhase.Email, email = current.email)
+                    else if (session == null) AuthUiState(phase = AuthPhase.Email, email = repository.rememberedEmail)
                     else current.copy(session = session, email = session.user.email)
                 }
             }

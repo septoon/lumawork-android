@@ -28,6 +28,7 @@ interface AuthApi {
     suspend fun currentUser(token: String): AppUser
     suspend fun syncRouteAddresses(token: String, simpleOneAuth: String?): AppUser = currentUser(token)
     suspend fun logout(token: String)
+    suspend fun deleteAccount(token: String, confirmationEmail: String)
     suspend fun updateProfile(token: String, profile: UserProfile): AppUser
     suspend fun uploadAvatar(token: String, bytes: ByteArray): AppUser
     suspend fun deleteAvatar(token: String): AppUser
@@ -77,6 +78,18 @@ class OkHttpAuthApi(
             .post(ByteArray(0).toRequestBody(null))
             .build()
         execute(request).use(::requireSuccess)
+    }
+
+    override suspend fun deleteAccount(token: String, confirmationEmail: String) {
+        val request = requestBuilder("/api/v2/account/delete", token)
+            .post(json.encodeToString(AccountDeletionBody(confirmationEmail)).toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+        execute(request).use { response ->
+            if (response.code != 204) {
+                requireSuccess(response, "Не удалось удалить аккаунт. Попробуйте ещё раз.")
+                throw AuthFailure.InvalidResponse
+            }
+        }
     }
 
     override suspend fun syncRouteAddresses(token: String, simpleOneAuth: String?): AppUser {
@@ -130,7 +143,7 @@ class OkHttpAuthApi(
         }
     }
 
-    private fun requireSuccess(response: Response): String {
+    private fun requireSuccess(response: Response, fallback: String = "Не удалось войти. Попробуйте ещё раз."): String {
         val body = response.body.string()
         if (response.isSuccessful) return body
 
@@ -145,7 +158,7 @@ class OkHttpAuthApi(
         }
         throw AuthFailure.Http(
             status = response.code,
-            message = payload?.message ?: "Не удалось войти. Попробуйте ещё раз.",
+            message = payload?.message ?: fallback,
         )
     }
 
@@ -187,6 +200,9 @@ private suspend fun Call.await(): Response = suspendCancellableCoroutine { conti
         }
     })
 }
+
+@Serializable
+private data class AccountDeletionBody(val confirmationEmail: String)
 
 @Serializable
 private data class RequestCodeBody(val email: String)
