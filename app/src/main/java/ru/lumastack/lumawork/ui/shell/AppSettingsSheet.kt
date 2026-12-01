@@ -9,6 +9,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.semantics.Role
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -27,6 +28,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -313,6 +315,9 @@ private fun RouteSettingsPage(session: AppSession, offline: Boolean, auth: AuthR
     val initial = remember(session.user.id) { RouteSettings.from(session.user.profile) }
     var warehouse by rememberSaveable(session.user.id) { mutableStateOf(initial.warehouseAddress) }
     var home by rememberSaveable(session.user.id) { mutableStateOf(initial.homeAddress) }
+    var roundTripDraft by rememberSaveable(session.user.id) { mutableStateOf<String?>(null) }
+    val roundTripKm = roundTripDraft ?: session.user.profile?.routeWarehouseHomeRoundTripKm.orEmpty()
+    val validRoundTrip = roundTripKm.length <= 8 && roundTripKm.all { it in '0'..'9' }
     var lastSettings by remember(session.user.id) { mutableStateOf(initial) }
     LaunchedEffect(session.user.profile) {
         val updated = RouteSettings.from(session.user.profile)
@@ -329,8 +334,8 @@ private fun RouteSettingsPage(session: AppSession, offline: Boolean, auth: AuthR
         TopAppBar(colors = appTopBarColors(), title = { Text("Маршрут") }, navigationIcon = {
             IconButton(onClick = back, enabled = !busy) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") }
         }, actions = {
-            TextButton(enabled = !busy && !offline, onClick = {
-                if (!busy && !offline) {
+            TextButton(enabled = !busy && !offline && validRoundTrip, onClick = {
+                if (!busy && !offline && validRoundTrip) {
                     busy = true
                     scope.launch {
                         try {
@@ -338,10 +343,11 @@ private fun RouteSettingsPage(session: AppSession, offline: Boolean, auth: AuthR
                                 ?: error("Сессия изменилась. Войдите заново.")
                             val profile = current.user.profile ?: UserProfile()
                             val updated = profile.copy(routeWarehouseAddress = warehouse.trim(), routeHomeAddress = home.trim())
-                            if (updated != profile) auth.updateProfile(updated)
+                            val distanceUpdate = roundTripDraft?.takeIf { it != profile.routeWarehouseHomeRoundTripKm.orEmpty() }
+                            if (updated != profile || distanceUpdate != null) auth.updateProfile(updated, distanceUpdate)
                             onBack()
                         } catch (error: CancellationException) { throw error }
-                        catch (error: Exception) { snackbars.showSnackbar(error.message ?: "Не удалось сохранить адреса.") }
+                        catch (error: Exception) { snackbars.showSnackbar(error.message ?: "Не удалось сохранить настройки маршрута.") }
                         finally { busy = false }
                     }
                 }
@@ -350,7 +356,7 @@ private fun RouteSettingsPage(session: AppSession, offline: Boolean, auth: AuthR
     }, snackbarHost = { SnackbarHost(snackbars) }) { padding ->
         LazyColumn(Modifier.fillMaxSize().background(appScreenBackground()).padding(padding).imePadding(),
             contentPadding = PaddingValues(horizontal = AppContentHorizontalPadding, vertical = 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (offline) item { Text("Подключитесь к интернету, чтобы сохранить адреса.",
+            if (offline) item { Text("Подключитесь к интернету, чтобы сохранить настройки маршрута.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             item { SettingsSectionLabel("Карты") }
             item { AppPanel(shape = MaterialTheme.shapes.medium) {
@@ -366,6 +372,21 @@ private fun RouteSettingsPage(session: AppSession, offline: Boolean, auth: AuthR
             item { SettingsSectionLabel("Адреса") }
             item { OutlinedTextField(warehouse, { warehouse = it }, Modifier.fillMaxWidth(), label = { Text("Склад") }, enabled = !busy && !offline) }
             item { OutlinedTextField(home, { home = it }, Modifier.fillMaxWidth(), label = { Text("Дом") }, enabled = !busy && !offline) }
+            item {
+                OutlinedTextField(
+                    value = roundTripKm,
+                    onValueChange = { roundTripDraft = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Склад → дом → склад, км") },
+                    supportingText = {
+                        Text(if (validRoundTrip) "Прибавляется один раз за день в ГСМ-отчёте." else "Введите целое число от 0 до 99 999 999.")
+                    },
+                    singleLine = true,
+                    isError = !validRoundTrip,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    enabled = !busy && !offline,
+                )
+            }
         }
     }
 }

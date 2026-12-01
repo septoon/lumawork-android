@@ -63,7 +63,9 @@ class AuthRepository(
         }
     }
 
-    suspend fun updateProfile(profile: UserProfile) = updateUser { api.updateProfile(it, profile) }
+    suspend fun updateProfile(profile: UserProfile, routeRoundTripKm: String? = null) = updateUser {
+        api.updateProfile(it, profile.copy(routeWarehouseHomeRoundTripKm = routeRoundTripKm))
+    }
     suspend fun syncRouteAddresses(simpleOneAuth: String? = null) = updateUser { api.syncRouteAddresses(it, simpleOneAuth) }
     /** Runs only from the explicit Save of an imported GSM draft. */
     suspend fun fillProfileFromGsm(profile: GsmProfile, owner: String) = updateUser { token ->
@@ -73,7 +75,7 @@ class AuthRepository(
         }
         val existing = current.profile ?: UserProfile()
         val filled = profile.fillingUserProfile(existing)
-        if (filled == existing) current else api.updateProfile(token, filled)
+        if (filled == existing) current else api.updateProfile(token, filled.copy(routeWarehouseHomeRoundTripKm = null))
     }
 
     suspend fun uploadAvatar(bytes: ByteArray) = updateUser { api.uploadAvatar(it, bytes) }

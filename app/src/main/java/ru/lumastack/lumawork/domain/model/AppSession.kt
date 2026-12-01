@@ -78,6 +78,7 @@ data class UserProfile(
     val initialMileageKm: String? = null,
     val routeWarehouseAddress: String? = null,
     val routeHomeAddress: String? = null,
+    val routeWarehouseHomeRoundTripKm: String? = null,
 ) {
     val shortDisplayName: String?
         get() = firstName.clean() ?: listOfNotNull(lastName.clean(), firstName.clean())
