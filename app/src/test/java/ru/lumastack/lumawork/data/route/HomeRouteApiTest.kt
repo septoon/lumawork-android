@@ -2,6 +2,7 @@ package ru.lumastack.lumawork.data.route
 
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.*
@@ -97,13 +98,22 @@ class HomeRouteApiTest {
         try { api.sendGsmReport("token", "2026-10"); fail("Email delivery must be confirmed") }
         catch (failure: RouteFailure.Http) { assertTrue(failure.message!!.contains("письмо не отправлено")) }
     }
-    @Test fun `GSM report success and month payload match server confirmation`() = runBlocking {
+    @Test fun `GSM report sends the selected month and both odometers`() = runBlocking {
         val api = OkHttpRouteApi("https://api.test", client("""{"success":true,"status":"SENT","outputFileName":"report.xlsx","sentToEmail":"user@example.com"}""") { request ->
             assertEquals("/api/v2/gsm/report", request.url.encodedPath)
             val payload = Json.parseToJsonElement(Buffer().also { request.body!!.writeTo(it) }.readUtf8()).jsonObject
             assertEquals("2026-10", payload["month"]!!.jsonPrimitive.content)
+            assertEquals(JsonPrimitive(0), payload["startOdometer"])
+            assertEquals(JsonPrimitive(120), payload["endOdometer"])
         })
-        assertEquals("report.xlsx отправлен на user@example.com.", api.sendGsmReport("token", "2026-10").message)
+        assertEquals("report.xlsx отправлен на user@example.com.", api.sendGsmReport("token", "2026-10", 0, 120).message)
+    }
+    @Test fun `GSM report loads the starting odometer for the selected month`() = runBlocking {
+        val api = OkHttpRouteApi("https://api.test", client("""{"month":"2026-10","startOdometer":123456}""") { request ->
+            assertEquals("/api/v2/gsm/report/start-odometer", request.url.encodedPath)
+            assertEquals("2026-10", request.url.queryParameter("month"))
+        })
+        assertEquals(123456, api.reportStartOdometer("token", "2026-10"))
     }
     @Test fun `fuel type is sent and survives server round trip`() = runBlocking {
         val json = Json { ignoreUnknownKeys = true }

@@ -9,6 +9,8 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -16,6 +18,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
@@ -43,6 +46,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import java.text.NumberFormat
@@ -354,24 +358,80 @@ internal fun RouteArchiveSheet(
     })
     if (gsmOpen) {
         var selectingMonth by rememberSaveable { mutableStateOf(false) }
+        var odometer by rememberSaveable(session.user.id, reportMonth) { mutableStateOf<String?>(null) }
+        var endOdometerText by rememberSaveable(session.user.id, reportMonth) { mutableStateOf("") }
+        var odometerError by remember(session.user.id, reportMonth) { mutableStateOf(false) }
+        var sendError by remember(reportMonth) { mutableStateOf<String?>(null) }
+        LaunchedEffect(session.user.id, reportMonth, offline) {
+            if (offline || odometer != null) return@LaunchedEffect
+            try {
+                odometer = repository.reportStartOdometer(session, reportMonth)?.toString().orEmpty()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                odometerError = true
+                odometer = ""
+            }
+        }
+        val startOdometer = odometer?.toIntOrNull()
+        val endOdometer = endOdometerText.toIntOrNull()
+        val reversedOdometers = startOdometer != null && endOdometer != null && endOdometer < startOdometer
+        val canSend = !sendingReport && !offline && startOdometer != null &&
+            (endOdometerText.isEmpty() || endOdometer != null) && !reversedOdometers
         AlertDialog(onDismissRequest = { if (!sendingReport) gsmOpen = false }, title = { Text("ГСМ отчет") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text("Выберите месяц и отправьте отчет на почту.")
                     TextButton(onClick = { selectingMonth = true }, enabled = !sendingReport) { Text(reportMonth) }
+                    AppTextField(
+                        value = odometer.orEmpty(),
+                        onValueChange = { if (it.length <= 10 && it.all { digit -> digit in '0'..'9' }) odometer = it },
+                        label = "Стартовый одометр, км",
+                        placeholder = if (odometer == null && !offline) "Загрузка…" else "Введите пробег",
+                        enabled = odometer != null && !sendingReport && !offline,
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    )
+                    if (odometerError) Text("Не удалось загрузить одометр. Введите пробег вручную.")
+                    if (!odometer.isNullOrEmpty() && startOdometer == null) {
+                        Text("Введите значение до 2 147 483 647 км.", color = MaterialTheme.colorScheme.error)
+                    }
+                    AppTextField(
+                        value = endOdometerText,
+                        onValueChange = { if (it.length <= 10 && it.all { digit -> digit in '0'..'9' }) endOdometerText = it },
+                        label = "Конечный одометр, км",
+                        placeholder = "Необязательно",
+                        enabled = !sendingReport && !offline,
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    )
+                    if (endOdometerText.isNotEmpty() && endOdometer == null) {
+                        Text("Введите значение до 2 147 483 647 км.", color = MaterialTheme.colorScheme.error)
+                    } else if (reversedOdometers) {
+                        Text("Конечный одометр должен быть не меньше стартового.", color = MaterialTheme.colorScheme.error)
+                    }
                     if (offline) Text("Для отправки требуется подключение к интернету.")
+                    sendError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                     if (sendingReport) LinearProgressIndicator(Modifier.fillMaxWidth())
                 }
             },
-            confirmButton = { TextButton(enabled = !sendingReport && !offline, onClick = {
+            confirmButton = { TextButton(enabled = canSend, onClick = {
+                val submittedOdometer = startOdometer ?: return@TextButton
                 sendingReport = true
+                sendError = null
                 val submittedMonth = reportMonth
                 scope.launch {
-                    val message = try { repository.sendGsmReport(session, submittedMonth).message }
-                    catch (cancelled: CancellationException) { throw cancelled }
-                    catch (failure: Exception) { (failure as? RouteFailure)?.message ?: "Не удалось отправить ГСМ отчет." }
-                    finally { sendingReport = false; gsmOpen = false }
-                    if (embedded) onReportMessage(message) else reportMessage = message
+                    try {
+                        val message = repository.sendGsmReport(session, submittedMonth, submittedOdometer, endOdometer).message
+                        gsmOpen = false
+                        if (embedded) onReportMessage(message) else reportMessage = message
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        sendError = (failure as? RouteFailure)?.message ?: "Не удалось отправить ГСМ отчет."
+                    } finally {
+                        sendingReport = false
+                    }
                 }
             }) { Text(if (sendingReport) "Отправляем…" else "Отправить ГСМ отчет") } },
             dismissButton = { TextButton(onClick = { gsmOpen = false }, enabled = !sendingReport) { Text("Отмена") } })

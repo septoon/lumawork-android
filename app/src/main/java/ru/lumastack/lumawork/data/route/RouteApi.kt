@@ -40,7 +40,10 @@ interface RouteApi {
     suspend fun fetchHistory(token: String, beforeDate: String, settings: RouteSettings): List<RouteDayRecord> = emptyList()
     suspend fun fetchOfficeAddresses(token: String): List<String> = emptyList()
     suspend fun suggestedOdometer(token: String, month: String): Int? = null
-    suspend fun sendGsmReport(token: String, month: String): GsmReportResult = throw RouteFailure.InvalidResponse
+    suspend fun reportStartOdometer(token: String, month: String): Int? = null
+    suspend fun sendGsmReport(
+        token: String, month: String, startOdometer: Int? = null, endOdometer: Int? = null,
+    ): GsmReportResult = throw RouteFailure.InvalidResponse
     suspend fun excludedDates(token: String): Set<String> = emptySet()
     suspend fun deleteDay(token: String, date: String) { throw RouteFailure.InvalidResponse }
     suspend fun deleteRoute(token: String, date: String, workType: RouteWorkType) { throw RouteFailure.InvalidResponse }
@@ -122,17 +125,27 @@ class OkHttpRouteApi(
         }
     }
 
-    override suspend fun suggestedOdometer(token: String, month: String): Int? {
+    override suspend fun suggestedOdometer(token: String, month: String): Int? =
+        fetchGsmOdometer(token, month, "/api/v2/gsm/odometer-suggestion")
+
+    override suspend fun reportStartOdometer(token: String, month: String): Int? =
+        fetchGsmOdometer(token, month, "/api/v2/gsm/report/start-odometer")
+
+    private suspend fun fetchGsmOdometer(token: String, month: String, path: String): Int? {
         java.time.YearMonth.parse(month)
-        return execute(requestBuilder("/api/v2/gsm/odometer-suggestion?month=$month", token).get().build()).use { response ->
+        return execute(requestBuilder("$path?month=$month", token).get().build()).use { response ->
             val raw = json.parseToJsonElement(requireSuccess(response)).jsonObject
             raw.int("startOdometer")?.takeIf { it >= 0 && raw.string("month") == month }
         }
     }
 
-    override suspend fun sendGsmReport(token: String, month: String): GsmReportResult {
+    override suspend fun sendGsmReport(token: String, month: String, startOdometer: Int?, endOdometer: Int?): GsmReportResult {
         java.time.YearMonth.parse(month)
-        val body = buildJsonObject { put("month", month) }.toString().toRequestBody(JSON_MEDIA_TYPE)
+        val body = buildJsonObject {
+            put("month", month)
+            if (startOdometer != null) put("startOdometer", startOdometer)
+            if (endOdometer != null) put("endOdometer", endOdometer)
+        }.toString().toRequestBody(JSON_MEDIA_TYPE)
         val request = requestBuilder("/api/v2/gsm/report", token).post(body).build()
         return execute(request, timeoutSeconds = 60).use { response ->
             val raw = json.parseToJsonElement(requireSuccess(response)).jsonObject
