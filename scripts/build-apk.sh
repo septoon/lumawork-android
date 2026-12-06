@@ -79,6 +79,10 @@ if (( needs_release )); then
 fi
 
 GRADLE_OPTIONS=(--project-dir "$PROJECT_DIR" --no-daemon --max-workers=1)
+if (( needs_release )) && [[ -d "$PROJECT_DIR/.gradle/lumawork-maven" ]]; then
+  printf '%s\n' "Используем локальный кэш зависимостей Android."
+  GRADLE_OPTIONS+=("-PlumaworkUseMavenCache=true")
+fi
 if [[ "${GRADLE_OFFLINE:-0}" == "1" ]]; then GRADLE_OPTIONS+=(--offline); fi
 if [[ -n "${RELEASE_VERSION_NAME:-}" ]]; then
   GRADLE_OPTIONS+=("-PreleaseVersionName=$RELEASE_VERSION_NAME")

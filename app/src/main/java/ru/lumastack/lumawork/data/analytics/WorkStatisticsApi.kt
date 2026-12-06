@@ -3,7 +3,9 @@ package ru.lumastack.lumawork.data.analytics
 import java.io.IOException
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
 import okhttp3.*
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -58,7 +60,7 @@ class OkHttpWorkStatisticsApi(
     }
     private fun request(path: String, token: String): Request = Request.Builder().url(if (path.startsWith("http")) path else origin + path)
         .header("Authorization", "Bearer $token").header("X-LumaWork-Device-Platform", "Android").header("Cache-Control", "no-store").build()
-    private suspend inline fun <reified T> execute(client: OkHttpClient, request: Request): T {
+    private suspend inline fun <reified T> execute(client: OkHttpClient, request: Request): T = withContext(Dispatchers.IO) {
         val text = client.newCall(request).statisticsResponse().use { response ->
             if (response.body.contentLength() > 2 * 1024 * 1024) throw IOException("Ответ сервера слишком велик")
             val source = response.body.source()
@@ -74,7 +76,7 @@ class OkHttpWorkStatisticsApi(
             }
             body
         }
-        return json.decodeFromString(text)
+        json.decodeFromString<T>(text)
     }
 }
 private suspend fun Call.statisticsResponse(): Response = suspendCancellableCoroutine { continuation ->

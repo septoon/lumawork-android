@@ -80,17 +80,21 @@ class HomeRouteApiTest {
     }
 
     @Test fun `ARM query and report payload match iOS work type contract`() = runBlocking {
-        val settings = RouteSettings("Склад", "Дом")
-        val api = OkHttpRouteApi("https://api.test", client("""{"records":[{"date":"2026-10-16","workType":"ARM","distanceKm":22}]}""") { request ->
+        val settings = RouteSettings("Новый склад", "Новый дом")
+        val api = OkHttpRouteApi("https://api.test", client("""{"records":[{"date":"2026-10-16","workType":"ARM","distanceKm":22,"startEndpointKind":"home","finishEndpointKind":"warehouse","stops":[{"address":"Старый дом"},{"address":"Старый склад"}]}]}""") { request ->
             if (request.method == "GET") assertEquals("ARM", request.url.queryParameter("workType"))
             else {
                 val payload = Json.parseToJsonElement(Buffer().also { request.body!!.writeTo(it) }.readUtf8()).jsonObject
                 assertEquals("ARM", payload["workType"]!!.jsonPrimitive.content)
                 assertEquals("true", payload["sent"]!!.jsonPrimitive.content)
+                assertEquals("home", payload["startEndpointKind"]!!.jsonPrimitive.content)
+                assertEquals("warehouse", payload["finishEndpointKind"]!!.jsonPrimitive.content)
             }
         })
         val day = api.fetchDay("token", "2026-10-16", settings, RouteWorkType.Arm)!!
         assertEquals(22, day.distanceKm)
+        assertEquals(RouteEndpointKind.Home, day.startEndpointKind)
+        assertEquals(RouteEndpointKind.Warehouse, day.finishEndpointKind)
         api.sendDay("token", day)
     }
     @Test fun `generated report without email confirmation must not count as sent`() = runBlocking {

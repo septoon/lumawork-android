@@ -41,6 +41,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -59,6 +63,7 @@ import kotlinx.serialization.json.Json
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import ru.lumastack.lumawork.R
 import ru.lumastack.lumawork.data.requests.ClientPersonalCommentsRepository
 import ru.lumastack.lumawork.data.requests.FileClientPersonalCommentsCache
 import ru.lumastack.lumawork.data.requests.OkHttpClientPersonalCommentsApi
@@ -431,6 +436,32 @@ private fun CommentCheckRow(title: String, selected: Boolean, enabled: Boolean, 
     Row(Modifier.fillMaxWidth().clickable(enabled = enabled) { onChange(!selected) }, verticalAlignment = Alignment.CenterVertically) {
         Checkbox(selected, onCheckedChange = onChange, enabled = enabled)
         Text(title, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+    }
+}
+
+@Composable
+internal fun AddPersonalCommentButton(onClick: () -> Unit) {
+    val accent = MaterialTheme.colorScheme.primary
+    Surface(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth().semantics { role = Role.Button },
+        shape = RoundedCornerShape(12.dp),
+        color = accent.copy(alpha = .10f),
+        contentColor = accent,
+        border = BorderStroke(1.dp, accent.copy(alpha = .18f)),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(painterResource(R.drawable.ic_personal_comment), contentDescription = null, modifier = Modifier.size(16.dp))
+            Text(
+                "Добавить личный комментарий",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
     }
 }
 

@@ -27,11 +27,37 @@ import kotlinx.serialization.json.Json
     val legacyRecovery: Boolean = false,
     val expectedPinpadOs: String? = null,
     val completionAcknowledged: Boolean = false,
+    val startedAt: Long = 0,
+    val firmwareLog: List<FirmwareLogEntry> = emptyList(),
 ) {
     val awaitingCompletionAcknowledgement: Boolean get() = phase == PaxInstallPhase.Complete && operationId.isNotBlank() && !completionAcknowledged
     val active: Boolean get() = phase == PaxInstallPhase.Running
     val canResume: Boolean get() = phase in listOf(PaxInstallPhase.Failed, PaxInstallPhase.Interrupted) &&
         (bundleDirectory != null || mode == PaxInstallMode.RemoveMainApp)
+}
+
+internal fun PaxInstallState.withFirmwareUpdate(previous: PaxInstallState, time: Long, stage: String? = null): PaxInstallState {
+    var log = firmwareLog
+    if (phase != previous.phase) {
+        val outcome = when (phase) {
+            PaxInstallPhase.Complete -> when {
+                model != PaxModel.S210 -> "Результат установки подтверждён"
+                mode == PaxInstallMode.Prolin -> "Версия OS подтверждена после перезагрузки"
+                else -> "Запись завершена. Требуется проверка APP после перезагрузки"
+            }
+            PaxInstallPhase.Failed -> "Операция завершилась ошибкой"
+            PaxInstallPhase.Interrupted -> "Операция прервана"
+            else -> null
+        }
+        if (outcome != null) log = log.appendFirmwareLog(time, outcome)
+    } else if (phase == PaxInstallPhase.Running) {
+        val stepLabel = stage ?: step?.takeIf { it != previous.step && it != PaxFirmwareStep.Complete }?.titleFor(model)
+        if (stepLabel != null) log = log.appendFirmwareLog(time, stepLabel)
+        if (completedActions.size > previous.completedActions.size) {
+            log = log.appendFirmwareLog(time, "Этап ${completedActions.size} подтверждён")
+        }
+    }
+    return copy(updatedAt = time, firmwareLog = log)
 }
 
 internal fun PaxInstallState.resetForNewOperation(id: String): PaxInstallState = PaxInstallState(
@@ -60,9 +86,10 @@ class PaxFirmwareStore(context: Context) {
             file.openRead().use { json.decodeFromString<PaxInstallState>(it.bufferedReader().readText()) }
         else PaxInstallState(owner = owner)
         require(value.owner == owner)
-        if (value.active && !(PaxFirmwareRuntime.state.value.active && PaxFirmwareRuntime.state.value.owner == owner))
+        if (value.active && !(PaxFirmwareRuntime.state.value.active && PaxFirmwareRuntime.state.value.owner == owner)) {
             value.copy(phase = PaxInstallPhase.Interrupted, detail = "Приложение было остановлено. Подключите тот же PAX и нажмите «Продолжить». Неподтверждённый этап будет показан перед повтором.")
-        else value
+                .withFirmwareUpdate(value, System.currentTimeMillis()).also(::write)
+        } else value
     }
     fun acknowledgeCompletion(owner: String, operationId: String): PaxInstallState? = synchronized(lock) {
         val saved = read(owner)

@@ -15,6 +15,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -23,6 +25,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -46,6 +49,7 @@ fun AppFormDialog(
     errorMessage: String? = null,
     errorTitle: String? = null,
     onBack: (() -> Unit)? = null,
+    snackbarHostState: SnackbarHostState? = null,
     content: LazyListScope.() -> Unit,
 ) {
     AppModalSheet(onDismiss = onDismiss, maxWidth = maxWidth, dismissEnabled = !isBusy) {
@@ -78,6 +82,9 @@ fun AppFormDialog(
                     }
                 }
                 if (pinned) FormConfirm(confirmLabel, isBusy, confirmEnabled, onConfirm)
+            }
+            if (snackbarHostState != null) {
+                SnackbarHost(snackbarHostState, Modifier.align(Alignment.BottomCenter))
             }
         }
     }

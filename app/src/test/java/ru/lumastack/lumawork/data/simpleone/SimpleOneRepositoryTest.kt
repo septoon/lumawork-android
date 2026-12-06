@@ -25,6 +25,15 @@ import java.time.LocalDate
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
+import ru.lumastack.lumawork.data.analytics.StatisticsIdentity
+import ru.lumastack.lumawork.data.analytics.WorkStatisticsApi
+import ru.lumastack.lumawork.data.analytics.WorkStatisticsSourceIndex
+import ru.lumastack.lumawork.data.analytics.WorkStatisticsSyncCoordinator
+import ru.lumastack.lumawork.domain.analytics.RankingDateContext
+import ru.lumastack.lumawork.domain.analytics.RankingDates
+import ru.lumastack.lumawork.domain.analytics.WorkStatisticsMe
+import ru.lumastack.lumawork.domain.analytics.WorkStatisticsReceipt
+import ru.lumastack.lumawork.domain.analytics.WorkStatisticsUpload
 import ru.lumastack.lumawork.domain.simpleone.ClosedArchiveSource
 import ru.lumastack.lumawork.domain.simpleone.ActiveRequestsStatusFilter
 import ru.lumastack.lumawork.domain.coordination.CoordinationRegion
@@ -115,10 +124,52 @@ class SimpleOneRepositoryTest {
         assertEquals(0, api.syncCalls)
         repository.refreshClosedArchive("owner")
         assertEquals(1, api.syncCalls)
-        val diskState = statsDisk.read("owner")
-        statsDisk.write("owner", diskState.copy(dirty = true))
-        repository.refreshClosedArchive("owner")
-        assertEquals(2, api.exportCalls)
+        assertEquals(1, api.exportCalls)
+        assertEquals(2, events.count { it == "preflight" })
+    }
+
+    @Test fun `fast manual archive update automatically publishes ranking after background baseline`() = runTest {
+        val syncedAt = java.time.Instant.parse("2026-11-17T12:00:00Z")
+        val session = StoredSimpleOneSession("owner", "auth", "engineer")
+        val sessions = FakeSimpleOneSessionStore().apply { save(session) }
+        val cache = FakeSimpleOneSupplementalCache().apply {
+            saveClosedArchive("owner", ClosedSimpleOneArchive(emptyList(), 1L, true, ClosedArchiveSource.Xlsx, 2,
+                syncUserId = "simple-user", wideCursor = ClosedRequestsSyncCursor("2026-10-27 10:00:00", "old")))
+        }
+        val source = request().copy(sysId = "new", number = "REQ123", requestType = "install", closureCode = "Решено с выездом",
+            resolvedAt = "2026-10-28 10:00:00", sysUpdatedAt = "2026-10-28 11:00:00",
+            rankingDates = RankingDates(RankingDateContext.ApiUtc, resolvedAt = "2026-10-28 10:00:00"))
+        val exportStarted = CompletableDeferred<Unit>()
+        val finishExport = CompletableDeferred<Unit>()
+        val upload = CompletableDeferred<WorkStatisticsUpload>()
+        val api = FakeSimpleOneApi(closed = listOf(source), beforeExport = {
+            exportStarted.complete(Unit)
+            finishExport.await()
+        })
+        val statsApi = object : WorkStatisticsApi {
+            override suspend fun me(token: String) = WorkStatisticsMe(4, true, "simple-user", null, null, 1)
+            override suspend fun upload(token: String, payload: WorkStatisticsUpload): WorkStatisticsReceipt {
+                upload.complete(payload)
+                return WorkStatisticsReceipt(true, 5, payload.requestId, payload.sourceSyncedAt, payload.sourceSyncedAt)
+            }
+        }
+        val disk = WorkStatisticsSourceIndex(java.nio.file.Files.createTempDirectory("stats-auto-refresh").toFile(), kotlinx.serialization.json.Json)
+        val stats = WorkStatisticsSyncCoordinator(statsApi, disk,
+            { StatisticsIdentity("owner", "token", simpleOneSessionFingerprint(session)) }, backgroundScope, now = { syncedAt })
+        val repository = SimpleOneRepository(api, sessions, FakeSimpleOneCache(), cache, workStatistics = stats,
+            nowEpochMillis = syncedAt::toEpochMilli)
+
+        val archive = repository.refreshClosedArchive("owner", allowRankingBaseline = false)
+        assertEquals(listOf("REQ123"), archive.requests.map { it.number })
+        exportStarted.await()
+        assertEquals(1, api.syncCalls)
+        assertFalse(upload.isCompleted)
+
+        finishExport.complete(Unit)
+        val published = upload.await()
+        assertEquals(4, published.expectedRevision)
+        assertEquals(1, published.months.sumOf { it.metrics.completedWithVisitCount })
+        assertEquals(1L, stats.publicationRevision.first { it > 0 })
     }
 
     @Test fun `request filter defaults to all when no local choice exists`() {

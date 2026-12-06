@@ -6,6 +6,20 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PaxFirmwareResumeTest {
+    @Test fun `firmware steps are logged once despite progress callbacks`() {
+        val started = PaxInstallState(phase = PaxInstallPhase.Running, startedAt = 100,
+            firmwareLog = listOf(FirmwareLogEntry(100, "Подготовка операции")))
+        val uploading = started.copy(step = PaxFirmwareStep.OsUpload)
+            .withFirmwareUpdate(started, 110)
+        val progress = uploading.copy(bytes = 256, totalBytes = 1024)
+            .withFirmwareUpdate(uploading, 120)
+        val failed = progress.copy(phase = PaxInstallPhase.Failed, detail = "Raw response")
+            .withFirmwareUpdate(progress, 130)
+        assertEquals(100L, failed.startedAt)
+        assertEquals(listOf(100L, 110L, 130L), failed.firmwareLog.map { it.time })
+        assertFalse(failed.firmwareLog.any { it.detail.contains("Raw response") })
+    }
+
     @Test fun `completion alert appears only for completed operation and acknowledgement is durable`() {
         val completed = PaxInstallState(phase = PaxInstallPhase.Complete, operationId = "completed")
         assertTrue(completed.awaitingCompletionAcknowledgement)

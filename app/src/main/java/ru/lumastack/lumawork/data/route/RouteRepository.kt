@@ -48,9 +48,13 @@ class RouteRepository(
         if (!record.sent && !record.queuedForSend && !record.hasManualEndpointSelection) {
             val inherited = newDay(session, date, settings, workType, refreshHistory = false)
             if (record.stops.first().address != inherited.stops.first().address) {
-                record = record.copy(stops = record.stops.mapIndexed { index, stop ->
-                    if (index == 0) stop.copy(address = inherited.stops.first().address) else stop
-                }, distanceKm = null)
+                record = record.copy(
+                    stops = record.stops.mapIndexed { index, stop ->
+                        if (index == 0) stop.copy(address = inherited.stops.first().address) else stop
+                    },
+                    distanceKm = null,
+                    startEndpointKind = inherited.startEndpointKind,
+                )
             }
         }
         record.copy(periodStartOdometer = if (cache.hasOdometerSetting(session.user.id, date.take(7))) cache.readOdometer(session.user.id, date.take(7)) else it.periodStartOdometer)

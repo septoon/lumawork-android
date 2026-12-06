@@ -68,7 +68,10 @@ class PaxFirmwareService : Service() {
             else startForeground(NOTIFICATION, notification)
         } catch (_: Exception) {
             terminal(PaxInstallPhase.Failed, "Android не разрешил USB-службу. Вернитесь в приложение и продолжите.")
-            stopSelf(); return START_NOT_STICKY
+            job = scope.launch {
+                try { archiveOutcome() } finally { stopSelf() }
+            }
+            return START_NOT_STICKY
         }
         job = scope.launch {
             try {
@@ -98,7 +101,8 @@ class PaxFirmwareService : Service() {
             } finally {
                 runCatching { link.getAndSet(null)?.close() }
                 wake?.let { if (it.isHeld) it.release() }; wake = null
-                stopForeground(STOP_FOREGROUND_REMOVE); stopSelf()
+                try { withContext(NonCancellable) { archiveOutcome() } }
+                finally { stopForeground(STOP_FOREGROUND_REMOVE); stopSelf() }
             }
         }
         return START_NOT_STICKY
@@ -178,7 +182,8 @@ class PaxFirmwareService : Service() {
                         PaxPinpadStage.WritingApp -> "Запись APP во flash"
                         else -> step.titleFor(snapshot.model)
                     }
-                    publish(snapshot.copy(step = step, detail = detail, bytes = bytes, totalBytes = total, critical = true), force = false)
+                    publish(snapshot.copy(step = step, detail = detail, bytes = bytes, totalBytes = total, critical = true),
+                        force = false, stage = detail.takeIf { it != snapshot.detail })
                 }
                 if (checkOnly && snapshot.mode == PaxInstallMode.Full) {
                     // POSInfo and APP belong to one menu/CDC session. Closing the handle here
@@ -234,13 +239,18 @@ class PaxFirmwareService : Service() {
         @Suppress("UNREACHABLE_CODE") error("unreachable")
     }
     private fun terminal(phase: PaxInstallPhase, detail: String) {
-        val value = snapshot.copy(phase = phase, detail = detail, updatedAt = System.currentTimeMillis())
+        val value = snapshot.copy(phase = phase, detail = detail).withFirmwareUpdate(snapshot, System.currentTimeMillis())
         runCatching { store.write(value) }; snapshot = value; PaxFirmwareRuntime.mutable.value = value
     }
-    private fun publish(value: PaxInstallState, force: Boolean = true) {
-        snapshot = value.copy(updatedAt = System.currentTimeMillis())
+    private suspend fun archiveOutcome() {
+        // The private install journal remains the fallback if the history file is unavailable.
+        runCatching { FirmwareHistoryStore(FileToolsStore(this)).recordInstallation(snapshot.owner, snapshot) }
+    }
+    private fun publish(value: PaxInstallState, force: Boolean = true, stage: String? = null) {
+        val previous = snapshot
+        snapshot = value.withFirmwareUpdate(previous, System.currentTimeMillis(), stage)
         val now = SystemClock.elapsedRealtime()
-        val notify = force || now - lastPersist > 1000
+        val notify = force || snapshot.firmwareLog !== previous.firmwareLog || now - lastPersist > 1000
         if (notify) {
             try { store.write(snapshot); lastPersist = now }
             catch (_: Exception) { throw PaxDiagnosticException("Не удалось сохранить журнал. Операция остановлена до следующей команды.") }
@@ -308,7 +318,9 @@ class PaxFirmwareService : Service() {
             } else PaxInstallState(owner = owner, phase = PaxInstallPhase.Running, bundleDirectory = bundle, model = model, mode = mode,
                 deviceFingerprint = fingerprint, operationId = operation, expectedPinpadOs = expectedPinpadOs, detail = "Подготовка операции")
             check(model != PaxModel.S210 || start.mode != PaxInstallMode.MainApp || start.deviceFingerprint != null) { "Перед отдельной записью APP прочитайте данные S210 в системном меню." }
-            start = start.copy(updatedAt = System.currentTimeMillis())
+            val startedAt = System.currentTimeMillis()
+            start = start.copy(startedAt = startedAt, updatedAt = startedAt,
+                firmwareLog = listOf(FirmwareLogEntry(startedAt, start.detail)))
             check(terminalOperationGate.tryAcquire(operation)) { "Другая USB-операция ещё выполняется. Дождитесь её завершения." }
             stopRequested = null
             try {
@@ -319,6 +331,7 @@ class PaxFirmwareService : Service() {
             catch (failure: Exception) {
                 terminalOperationGate.release(operation)
                 val interrupted = start.copy(phase = PaxInstallPhase.Interrupted, detail = "USB-служба не запущена. Нажмите «Продолжить».")
+                    .withFirmwareUpdate(start, System.currentTimeMillis())
                 PaxFirmwareRuntime.mutable.value = interrupted
                 runCatching { store.write(interrupted) }
                 throw failure

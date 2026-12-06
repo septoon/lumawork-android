@@ -87,6 +87,7 @@ class ToolsViewModel(context: Context, private val ftp: FtpRepository, private v
                 mutable.update { it.copy(library = index, firmware = selected, pinpadExpectedOs = index.selected(restoredModel, PaxArchiveKind.Firmware)?.let { index.pinpadVersions[it] } ?: saved.expectedPinpadOs ?: expectedPinpadOs(selected?.os).orEmpty(), installation = saved, paxModel = restoredModel,
                     installMode = if (restoredModel == PaxModel.S210 && saved.mode == PaxInstallMode.RemoveMainApp) PaxInstallMode.Full else saved.mode) }
                 repository.recordInstallation(owner, saved)
+                refresh(verifyHash = false)
             } catch (_: Exception) { notice("Не удалось прочитать подготовленный комплект PAX. Выберите ZIP, RAR или 7z заново.") }
             finally { mutable.update { it.copy(firmwareBusy = false) } }
             state.value.library.pending?.let(::watchDownload)
@@ -421,8 +422,9 @@ class ToolsViewModel(context: Context, private val ftp: FtpRepository, private v
         mutable.update { it.copy(checkMessage = result.message) }
     }
     fun clearSelection() = action { repository.clearSelection(owner); apply(repository.refresh(owner)) }
-    fun bind(event: String, request: ToolRequestRef?) = action {
-        repository.bindRequest(owner, event, request); apply(repository.refresh(owner))
+    fun deleteFirmwareHistory(operationId: String) = action("Не удалось удалить запись о прошивке.") {
+        repository.deleteFirmwareHistory(owner, operationId)
+        apply(repository.refresh(owner, verifyHash = false))
     }
     fun closeFile() { if (!state.value.checking) mutable.update { it.copy(inspected = null, checkMessage = null) } }
     fun notice(value: String?) { mutable.update { it.copy(notice = value) } }
@@ -431,13 +433,13 @@ class ToolsViewModel(context: Context, private val ftp: FtpRepository, private v
         it.copy(files = result.files, snapshot = result.snapshot, notice = result.notice ?: it.notice,
             inspected = it.inspected?.let { file -> result.files.firstOrNull { current -> current.id == file.id } ?: file })
     } }
-    private fun action(block: suspend () -> Unit): Boolean {
+    private fun action(failureMessage: String = "Не удалось проверить файл или сохранить выбор.", block: suspend () -> Unit): Boolean {
         if (work?.isActive == true) return false
         work = viewModelScope.launch {
             mutable.update { it.copy(checking = true) }
             try { block() }
             catch (cancelled: CancellationException) { throw cancelled }
-            catch (error: Exception) { notice(error.message ?: "Не удалось проверить файл или сохранить выбор.") }
+            catch (error: Exception) { notice(error.message ?: failureMessage) }
             finally { mutable.update { it.copy(checking = false) }; finishWork() }
         }
         return true

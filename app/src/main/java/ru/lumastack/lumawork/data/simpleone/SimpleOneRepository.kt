@@ -178,26 +178,40 @@ class SimpleOneRepository(
         cachedSnapshot: SimpleOneSnapshot? = null,
         scope: ClosedRequestsSyncScope = ClosedRequestsSyncScope.All,
         forceAuthoritativeBaseline: Boolean = false,
+        allowRankingBaseline: Boolean = true,
+        expectedSessionFingerprint: String? = null,
         onArchiveUpdated: suspend (ClosedSimpleOneArchive) -> Unit = {},
         onProgress: (String) -> Unit = {},
     ): ClosedSimpleOneArchive = archiveMutex.withLock {
         val session = storedSession(ownerUserId) ?: throw SimpleOneFailure.MissingCredentials
         var statisticsPass: ru.lumastack.lumawork.data.analytics.WorkStatisticsPass? = null
         try {
-            val currentUser = cachedSnapshot?.takeIf { it.sessionFingerprint == simpleOneSessionFingerprint(session) }?.currentUser ?: api.currentUser(session.authKey)
-            statisticsPass = workStatistics?.begin(ownerUserId, currentUser.sysId, simpleOneSessionFingerprint(session))
+            val fingerprint = simpleOneSessionFingerprint(session)
+            if (expectedSessionFingerprint != null && fingerprint != expectedSessionFingerprint) {
+                throw CancellationException("SimpleOne session changed before ranking baseline")
+            }
+            val currentUser = cachedSnapshot?.takeIf { it.sessionFingerprint == fingerprint }?.currentUser ?: api.currentUser(session.authKey)
             val previous = supplementalCache.readClosedArchive(ownerUserId)
             val hasScopeCursor = when (scope) {
                 ClosedRequestsSyncScope.Monthly -> previous?.monthlyCursor != null
                 ClosedRequestsSyncScope.All -> previous?.wideCursor != null
             }
             val hasCompletedBaseline = hasScopeCursor || previous?.lastWideSyncAtEpochMillis != null
-            if (!forceAuthoritativeBaseline && statisticsPass?.forceBaseline != true && previous?.isReady == true && hasCompletedBaseline && (previous.syncUserId == null || previous.syncUserId == currentUser.sysId)) {
+            val canUseDelta = !forceAuthoritativeBaseline && previous?.isReady == true && hasCompletedBaseline &&
+                (previous.syncUserId == null || previous.syncUserId == currentUser.sysId)
+            statisticsPass = workStatistics?.begin(ownerUserId, currentUser.sysId, fingerprint,
+                allowBaseline = allowRankingBaseline || !canUseDelta)
+            if (canUseDelta && statisticsPass?.forceBaseline != true) {
                 // Older/imported archives can have rows and a monthly cursor without a wide baseline.
                 // A completed full baseline remains valid when optional heads were unavailable or empty:
                 // retain its null cursor and scan safely rather than repeatedly regenerating XLSX.
-                return@withLock updateClosedArchive(ownerUserId, session, currentUser.sysId,
-                    previous.copy(syncRevision = 1, syncUserId = currentUser.sysId), scope, onProgress, onArchiveUpdated, statisticsPass)
+                val archive = updateClosedArchive(ownerUserId, session, currentUser.sysId,
+                    requireNotNull(previous).copy(syncRevision = 1, syncUserId = currentUser.sysId),
+                    scope, onProgress, onArchiveUpdated, statisticsPass)
+                if (statisticsPass == null) workStatistics?.scheduleBaseline(ownerUserId, fingerprint) {
+                    refreshClosedArchive(ownerUserId, cachedSnapshot, expectedSessionFingerprint = fingerprint)
+                }
+                return@withLock archive
             }
             // As on iOS, capture the server heads before the full XLSX baseline, never from the device clock.
             val heads = coroutineScope {
@@ -216,7 +230,15 @@ class SimpleOneRepository(
                 records to ClosedArchiveSource.Xlsx
             } catch (error: CancellationException) { throw error }
             catch (error: SimpleOneFailure.Unauthorized) { throw error }
-            catch (_: Exception) {
+            catch (error: Exception) {
+                val reason = when (error) {
+                    is SimpleOneFailure.Http -> "http_${error.status}"
+                    is SimpleOneFailure.Network -> "network"
+                    is SimpleOneFailure.InvalidResponse -> "invalid_response"
+                    is SimpleOneXlsxException -> "xlsx_parse"
+                    else -> error.javaClass.simpleName
+                }
+                android.util.Log.w("SimpleOneSync", "xlsx baseline unavailable ($reason); using list API")
                 onProgress("Загрузка всех страниц закрытых заявок…")
                 api.closedRequests(currentUser.sysId, session.authKey) to ClosedArchiveSource.ListApi
             }

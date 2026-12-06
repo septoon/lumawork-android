@@ -36,13 +36,17 @@ interface ToolsStore {
     suspend fun read(owner: String): ToolsSnapshot
     suspend fun write(owner: String, snapshot: ToolsSnapshot)
 }
+// The foreground firmware services and the screen use separate instances of FileToolsStore.
+internal val toolsStoreMutex = Mutex()
+
 data class ToolsFilesResult(val files: List<LocalToolFile>, val snapshot: ToolsSnapshot, val notice: String? = null)
 
 class ToolsRepository(
     private val files: LocalToolFiles, private val store: ToolsStore,
     private val now: () -> Long = System::currentTimeMillis,
 ) {
-    private val mutex = Mutex()
+    private val mutex get() = toolsStoreMutex
+    private val firmwareHistory = FirmwareHistoryStore(store)
     private val recoveredOwners = mutableSetOf<String>()
     suspend fun refresh(owner: String, verifyHash: Boolean = true): ToolsFilesResult = withContext(Dispatchers.IO) { mutex.withLock {
         var snapshot = read(owner)
@@ -109,44 +113,15 @@ class ToolsRepository(
         val state = read(owner)
         store.write(owner, state.copy(history = state.history.map { if (it.id == eventId) it.copy(request = request) else it }))
     } }
-    suspend fun recordInstallation(owner: String, installation: PaxInstallState) = withContext(Dispatchers.IO) { mutex.withLock {
-        require(installation.owner == owner)
-        if (installation.operationId.isBlank() || installation.phase !in listOf(PaxInstallPhase.Complete, PaxInstallPhase.Failed, PaxInstallPhase.Interrupted)) return@withLock
-        val state = read(owner)
-        if (state.history.any { it.id == installation.operationId }) return@withLock
-        val kind = when (installation.phase) {
-            PaxInstallPhase.Complete -> if (installation.model == PaxModel.S210) ToolsEventKind.InstallationWritten else ToolsEventKind.InstallationConfirmed
-            PaxInstallPhase.Interrupted -> ToolsEventKind.Interrupted
-            else -> ToolsEventKind.InstallationUnknown
-        }
-        val event = ToolsEvent(installation.operationId, installation.updatedAt, kind,
-            "${installation.model.title} · ${installation.mode.titleFor(installation.model)} · ${installation.step?.titleFor(installation.model) ?: "Подготовка"}. ${installation.detail}")
-        store.write(owner, state.copy(history = (listOf(event) + state.history).take(500)))
-    } }
-    suspend fun recordMtkInspection(owner: String, inspection: MtkInstallState) = withContext(Dispatchers.IO) { mutex.withLock {
-        require(inspection.owner == owner)
-        if (inspection.operationId.isBlank() || inspection.phase !in listOf(MtkInstallPhase.Inspected, MtkInstallPhase.AgentInspected, MtkInstallPhase.Failed,
-                MtkInstallPhase.Interrupted,MtkInstallPhase.WriteComplete,MtkInstallPhase.RecoveryRequired)) return@withLock
-        val state = read(owner)
-        val events=mutableListOf<ToolsEvent>()
-        if(state.history.none { it.id==inspection.operationId }) {
-            val kind=when(inspection.phase) {
-                MtkInstallPhase.WriteComplete -> ToolsEventKind.InstallationWritten
-                MtkInstallPhase.RecoveryRequired -> ToolsEventKind.InstallationUnknown
-                MtkInstallPhase.Interrupted -> ToolsEventKind.Interrupted
-                else -> ToolsEventKind.Diagnostic
-            }
-            events+=ToolsEvent(inspection.operationId,inspection.updatedAt,kind,
-                "UniTodi P8 · ${if(inspection.upgradeRequested || inspection.phase==MtkInstallPhase.WriteComplete) "Firmware Upgrade" else if (inspection.agentStarted) "Агент в RAM" else "Preloader"} · ${inspection.phase}. ${inspection.detail}" +
-                    (inspection.packageHash?.let { "\nПрофиль: ${MTK_P8_PROFILE.id}\nSHA-256 комплекта: $it" } ?: "")+
-                    inspection.confirmedActions.takeIf { it.isNotEmpty() }?.joinToString(", ",prefix="\nПодтверждённые этапы: ").orEmpty())
-        }
-        val bootId="${inspection.operationId}:boot"
-        if(inspection.phase==MtkInstallPhase.WriteComplete && inspection.bootConfirmedAt!=null && state.history.none { it.id==bootId })
-            events.add(0,ToolsEvent(bootId,inspection.bootConfirmedAt,ToolsEventKind.InstallationConfirmed,
-                "UniTodi P8 · инженер подтвердил самостоятельную загрузку терминала. Версия и платёжные операции автоматически не проверялись."))
-        if(events.isNotEmpty()) store.write(owner,state.copy(history=(events+state.history).take(500)))
-    } }
+    suspend fun recordInstallation(owner: String, installation: PaxInstallState) =
+        firmwareHistory.recordInstallation(owner, installation)
+
+    suspend fun recordMtkInspection(owner: String, inspection: MtkInstallState) =
+        firmwareHistory.recordMtkInspection(owner, inspection)
+
+    suspend fun deleteFirmwareHistory(owner: String, operationId: String) =
+        firmwareHistory.delete(owner, operationId)
+
     private suspend fun read(owner: String): ToolsSnapshot {
         require(owner.isNotBlank())
         val state = store.read(owner)

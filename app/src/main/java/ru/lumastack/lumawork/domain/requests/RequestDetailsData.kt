@@ -2,6 +2,7 @@ package ru.lumastack.lumawork.domain.requests
 
 import ru.lumastack.lumawork.domain.simpleone.SimpleOneRequest
 import ru.lumastack.lumawork.domain.simpleone.SimpleOneRequestSource
+import ru.lumastack.lumawork.domain.simpleone.formatSlaStatus
 import ru.lumastack.lumawork.domain.simpleone.parseSimpleOneDate
 import java.time.Duration
 import java.time.LocalDateTime
@@ -52,17 +53,21 @@ class RequestDetailsData(val request: SimpleOneRequest) {
     val type = first(value("Тип заявки"), request.requestType)
     private val deadline = first(value("Предельный срок СУТС"), request.deadline,
         if (request.source == SimpleOneRequestSource.Closed) request.resolvedAt else "")
-    val deadlineText = parseSimpleOneDate(deadline)?.format(DateTimeFormatter.ofPattern("d MMM, HH:mm", Locale.forLanguageTag("ru"))) ?: deadline
+    private val deadlineDate = parseSimpleOneDate(deadline)
+    val deadlineText = deadlineDate?.format(DateTimeFormatter.ofPattern("d MMM, HH:mm", Locale.forLanguageTag("ru"))) ?: deadline
+
+    fun slaRemaining(now: LocalDateTime = LocalDateTime.now()): Duration? =
+        deadlineDate?.let { Duration.between(now, it) }
+
     fun sla(now: LocalDateTime = LocalDateTime.now()): RequestDetailSLA? {
         if (request.source == SimpleOneRequestSource.Closed) return null
         val start = parseSimpleOneDate(first(value("Время создания в МК"), request.registeredAt)) ?: return null
-        val end = parseSimpleOneDate(first(value("Предельный срок СУТС"), request.deadline)) ?: return null
+        val end = deadlineDate ?: return null
         if (!end.isAfter(start)) return null
         val remaining = Duration.between(now, end)
-        val minutes = remaining.abs().toMinutes()
         return RequestDetailSLA(
             (Duration.between(start, now).seconds.toDouble() / Duration.between(start, end).seconds).toFloat().coerceIn(0f, 1f),
-            "${if (remaining.isNegative) "Просрочено на" else "Осталось"} ${minutes / 60} ч. ${minutes % 60} м.",
+            formatSlaStatus(remaining),
             remaining.isNegative,
         )
     }

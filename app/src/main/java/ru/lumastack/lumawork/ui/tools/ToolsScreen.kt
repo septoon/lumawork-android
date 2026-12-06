@@ -1,17 +1,13 @@
 package ru.lumastack.lumawork.ui.tools
 
-import ru.lumastack.lumawork.ui.theme.AppModalSheet
-import ru.lumastack.lumawork.ui.theme.AppModalHeader
 import ru.lumastack.lumawork.ui.theme.AppFormDialog
 
 import ru.lumastack.lumawork.ui.theme.AppContentHorizontalPadding
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -25,29 +21,23 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import ru.lumastack.lumawork.data.ftp.FtpRepository
 import ru.lumastack.lumawork.data.tools.*
 import ru.lumastack.lumawork.ui.adaptive.AppWidthClass
-import ru.lumastack.lumawork.ui.simpleone.SimpleOneUiState
 import ru.lumastack.lumawork.ui.theme.AppRefreshContainer
-import ru.lumastack.lumawork.ui.theme.AppTextField
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
-import ru.lumastack.lumawork.ui.shell.AppHeaderSegments
-import ru.lumastack.lumawork.ui.theme.appScreenBackground
 import androidx.compose.foundation.background
 import ru.lumastack.lumawork.ui.theme.appScreenBackground
-import ru.lumastack.lumawork.ui.theme.AppCard
 
 private enum class ToolsSection(val title: String) { Pax("PAX"), P8("UniTodi P8"), Morefun("Morefun"), History("История") }
 
 @Composable
-fun ToolsRoute(owner: String, token: String, repository: FtpRepository, requests: SimpleOneUiState,
+fun ToolsRoute(owner: String, token: String, repository: FtpRepository,
     widthClass: AppWidthClass, onFtp: () -> Unit, onWiki: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -63,8 +53,12 @@ fun ToolsRoute(owner: String, token: String, repository: FtpRepository, requests
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var section by rememberSaveable(owner) { mutableStateOf(ToolsSection.Pax) }
     var importKind by rememberSaveable(owner) { mutableStateOf(PaxArchiveKind.Firmware) }
-    var binding by remember(owner) { mutableStateOf<String?>(null) }
-    var requestSearch by remember { mutableStateOf("") }
+    var otherHistoryExpanded by rememberSaveable(owner) { mutableStateOf(false) }
+    var pendingDelete by remember(owner) { mutableStateOf<FirmwareHistoryRecord?>(null) }
+    val firmwareHistory = remember(state.snapshot.history) { state.snapshot.firmwareHistory() }
+    val otherHistory = remember(state.snapshot.history) { state.snapshot.nonFirmwareHistory() }
+    val historyZone = ZoneId.systemDefault()
+    val today = LocalDate.now(historyZone)
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val importFirmware = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -72,24 +66,6 @@ fun ToolsRoute(owner: String, token: String, repository: FtpRepository, requests
     }
     val importMtkFirmware = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) model.importMtkFirmware(uri)
-    }
-    val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
-        if (uri != null) scope.launch {
-            try {
-                val report = buildString {
-                    appendLine("Инженер — история инструментов")
-                    state.snapshot.history.forEach { event ->
-                        appendLine("${toolDate(event.time)} · ${event.kind.title}")
-                        appendLine(event.detail)
-                        event.request?.let { appendLine("Заявка SimpleOne: ${it.number} (${it.sysId}); локальная привязка") }
-                        appendLine()
-                    }
-                }
-                withContext(Dispatchers.IO) { requireNotNull(context.contentResolver.openOutputStream(uri, "wt")).bufferedWriter().use { it.write(report) } }
-                model.notice("История экспортирована.")
-            } catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { model.notice("Не удалось экспортировать историю. Проверьте доступ к выбранному файлу.") }
-        }
     }
     LaunchedEffect(token) { model.updateToken(token) }
     LaunchedEffect(model, lifecycle, section) {
@@ -142,19 +118,38 @@ fun ToolsRoute(owner: String, token: String, repository: FtpRepository, requests
                                 onInspectAgent = model.mtk::inspectAgent,
                                 onCancel = model.mtk::cancelInspection, onCancelDownload = model::cancelMtkDownload,
                                 onDownload=model.mtk::download,onEmergency=model.mtk::emergencyStop,onBootConfirmed=model.mtk::confirmBoot,
+                                onRecover = model.mtk::recoverFirmware,
                                 onReset=model::resetMtkFirmware)
                         }
                         ToolsSection.Morefun -> item { ToolCard("Morefun") { Text("Скоро..") } }
                         ToolsSection.History -> {
-                            item { Text("События хранятся на этом устройстве. Привязка к заявке локальная; вложения в SimpleOne не отправляются.", style = MaterialTheme.typography.bodyMedium) }
-                            if (state.snapshot.history.isEmpty()) item { Text("История операций пуста.") }
-                            else item { TextButton(onClick = { export.launch("Инженер-инструменты.txt") }) { Text("Экспортировать историю") } }
-                            items(state.snapshot.history, key = { it.id }) { event -> ToolCard(event.kind.title) {
-                                Text(toolDate(event.time), style = MaterialTheme.typography.labelMedium)
-                                SelectionContainer { Text(event.detail, style = MaterialTheme.typography.bodyMedium) }
-                                event.request?.let { Text("Заявка: ${it.number}") }
-                                TextButton(onClick = { binding = event.id; requestSearch = "" }, enabled = !state.loading && !state.checking) { Text("Привязать к заявке SimpleOne") }
-                            } }
+                            val editing = !state.loading && !state.checking
+                            if (firmwareHistory.isEmpty() && !state.loading) item { Text("История прошивок пуста.") }
+                            firmwareHistory.groupHistoryByDay(historyZone) { it.historyTime }.forEach { (day, entries) ->
+                                item(key = "firmware-day:$day") { ToolsHistoryDayHeader(day, today) }
+                                items(entries, key = { "firmware:${it.id}" }) { entry ->
+                                    FirmwareHistoryCard(entry, editing, onDelete = { pendingDelete = entry }, onShare = {
+                                            scope.launch {
+                                                try { shareFirmwareHistory(context, entry) }
+                                                catch (cancelled: CancellationException) { throw cancelled }
+                                                catch (_: Exception) { model.notice("Не удалось поделиться журналом прошивки.") }
+                                            }
+                                        })
+                                }
+                            }
+                            if (otherHistory.isNotEmpty()) item {
+                                OtherToolsHistoryHeader(otherHistoryExpanded) { otherHistoryExpanded = !otherHistoryExpanded }
+                            }
+                            if (otherHistoryExpanded) otherHistory.groupHistoryByDay(historyZone) { it.time }.forEach { (day, entries) ->
+                                item(key = "event-day:$day") { ToolsHistoryDayHeader(day, today) }
+                                items(entries, key = { "event:${it.id}" }) { event ->
+                                    ToolCard(event.kind.title) {
+                                        Text(toolDate(event.time), style = MaterialTheme.typography.labelMedium)
+                                        SelectionContainer { Text(event.detail, style = MaterialTheme.typography.bodyMedium) }
+                                        event.request?.let { Text("Заявка: ${it.number}", style = MaterialTheme.typography.bodySmall) }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -169,6 +164,18 @@ fun ToolsRoute(owner: String, token: String, repository: FtpRepository, requests
     if (state.mtkArchivePicker) MtkArchivePicker(state, model::closeArchivePicker,
         onRefresh = { model.navigateArchiveFtp(MTK_P8_FTP_PATH) }, onDownload = model::downloadMtkArchive,
         onSaved = { id -> model.closeArchivePicker(); model.prepareMtkFromFtp(id) })
+    pendingDelete?.let { entry ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text("Удалить запись о прошивке?") },
+            text = { Text("${entry.model} · ${entry.displayDate}") },
+            dismissButton = { TextButton(onClick = { pendingDelete = null }) { Text("Отмена") } },
+            confirmButton = {
+                TextButton(onClick = { if (model.deleteFirmwareHistory(entry.id)) pendingDelete = null }, enabled = !state.loading && !state.checking,
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("Удалить") }
+            },
+        )
+    }
     if (state.installation.awaitingCompletionAcknowledgement) {
         val completed = state.installation
         AlertDialog(
@@ -207,22 +214,6 @@ fun ToolsRoute(owner: String, token: String, repository: FtpRepository, requests
                 if (selected != null) item { TextButton(onClick = { model.clearSelection() }, enabled = !state.checking) { Text("Сбросить сохранённый выбор") } }
         }
     }
-    binding?.let { eventId ->
-        val available = (requests.activeRequests + requests.closedArchive.requests).filter { it.sysId.isNotBlank() && it.number.isNotBlank() }.distinctBy { it.sysId }
-        AppModalSheet(onDismiss = { binding = null }) {
-            Column(Modifier.fillMaxWidth().fillMaxHeight(.94f).padding(horizontal = 16.dp).padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                AppModalHeader("Заявка SimpleOne", { binding = null })
-                if (available.isEmpty()) Text("Нет сохранённых заявок. Сначала загрузите заявки в разделе «Заявки».")
-                LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
-                    items(available.filter { it.number.contains(requestSearch.trim(), true) }, key = { it.sysId }) { request ->
-                        TextButton(onClick = { if (model.bind(eventId, ToolRequestRef(request.sysId, request.number))) binding = null }) { Text(request.number) }
-                    }
-                }
-                TextButton(onClick = { if (model.bind(eventId, null)) binding = null }) { Text("Убрать привязку") }
-                AppTextField(requestSearch, { requestSearch = it }, "Номер заявки", search = true, singleLine = true)
-            }
-        }
-    }
 }
 
 @Composable internal fun ToolCard(title: String, content: @Composable ColumnScope.() -> Unit) {
@@ -239,4 +230,4 @@ fun ToolsRoute(owner: String, token: String, repository: FtpRepository, requests
         Text("SHA-256: ${hash ?: "будет рассчитан при выборе"}", style = MaterialTheme.typography.bodySmall)
     } }
 }
-private fun toolDate(time: Long): String = DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm").withZone(ZoneId.systemDefault()).format(Instant.ofEpochMilli(time))
+internal fun toolDate(time: Long): String = DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm").withZone(ZoneId.systemDefault()).format(Instant.ofEpochMilli(time))

@@ -70,10 +70,15 @@ internal fun parseMtkGpt(primary: ByteArray, backup: ByteArray, userSize: Long):
 
 /** UPLOAD is a terminal-to-host read command, distinct from firmware DOWNLOAD. */
 internal class MtkGptReader(private val codec: MtkXflashCodec) {
-    fun inspect(userSize: Long): MtkGptInfo {
+    fun inspect(userSize: Long): MtkGptInfo = inspectWithDigest(userSize).first
+
+    fun inspectWithDigest(userSize: Long): Pair<MtkGptInfo, String> {
         val primary = readTable("PGPT",32768)
         val backup = readTable("SGPT",16896)
-        return parseMtkGpt(primary,backup,userSize)
+        val layout = parseMtkGpt(primary, backup, userSize)
+        // Hash the two validated headers and entry arrays, excluding the MBR and unused padding.
+        val contentHash = mtkSha256(primary.copyOfRange(512, 604) + primary.copyOfRange(1024, 17408) + backup.copyOfRange(0, 16476))
+        return layout to contentHash
     }
     private fun readTable(name: String, expectedSize: Int): ByteArray {
         fun send(bytes: ByteArray) = codec.writePayload(ByteArrayInputStream(bytes),bytes.size.toLong())

@@ -40,6 +40,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import ru.lumastack.lumawork.data.auth.AuthRepository
+import ru.lumastack.lumawork.data.auth.RouteMileageUpdate
 import ru.lumastack.lumawork.data.auto.AutoRepository
 import ru.lumastack.lumawork.data.auto.VehicleImageRepository
 import ru.lumastack.lumawork.data.feedback.FeedbackRepository
@@ -316,8 +317,15 @@ private fun RouteSettingsPage(session: AppSession, offline: Boolean, auth: AuthR
     var warehouse by rememberSaveable(session.user.id) { mutableStateOf(initial.warehouseAddress) }
     var home by rememberSaveable(session.user.id) { mutableStateOf(initial.homeAddress) }
     var roundTripDraft by rememberSaveable(session.user.id) { mutableStateOf<String?>(null) }
-    val roundTripKm = roundTripDraft ?: session.user.profile?.routeWarehouseHomeRoundTripKm.orEmpty()
-    val validRoundTrip = roundTripKm.length <= 8 && roundTripKm.all { it in '0'..'9' }
+    var homeToWarehouseDraft by rememberSaveable(session.user.id) { mutableStateOf<String?>(null) }
+    var warehouseToHomeDraft by rememberSaveable(session.user.id) { mutableStateOf<String?>(null) }
+    var estimateDraft by rememberSaveable(session.user.id) { mutableStateOf<Boolean?>(null) }
+    val savedProfile = session.user.profile
+    val roundTripKm = roundTripDraft ?: savedProfile?.routeWarehouseHomeRoundTripKm.orEmpty()
+    val homeToWarehouseKm = homeToWarehouseDraft ?: savedProfile?.routeHomeToWarehouseKm.orEmpty()
+    val warehouseToHomeKm = warehouseToHomeDraft ?: savedProfile?.routeWarehouseToHomeKm.orEmpty()
+    val estimateNonWorkingMileage = estimateDraft ?: (savedProfile?.routeEstimateNonWorkingMileage == true)
+    val validDistances = listOf(roundTripKm, homeToWarehouseKm, warehouseToHomeKm).all(::isValidRouteDistance)
     var lastSettings by remember(session.user.id) { mutableStateOf(initial) }
     LaunchedEffect(session.user.profile) {
         val updated = RouteSettings.from(session.user.profile)
@@ -334,8 +342,8 @@ private fun RouteSettingsPage(session: AppSession, offline: Boolean, auth: AuthR
         TopAppBar(colors = appTopBarColors(), title = { Text("Маршрут") }, navigationIcon = {
             IconButton(onClick = back, enabled = !busy) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") }
         }, actions = {
-            TextButton(enabled = !busy && !offline && validRoundTrip, onClick = {
-                if (!busy && !offline && validRoundTrip) {
+            TextButton(enabled = !busy && !offline && validDistances, onClick = {
+                if (!busy && !offline && validDistances) {
                     busy = true
                     scope.launch {
                         try {
@@ -343,8 +351,15 @@ private fun RouteSettingsPage(session: AppSession, offline: Boolean, auth: AuthR
                                 ?: error("Сессия изменилась. Войдите заново.")
                             val profile = current.user.profile ?: UserProfile()
                             val updated = profile.copy(routeWarehouseAddress = warehouse.trim(), routeHomeAddress = home.trim())
-                            val distanceUpdate = roundTripDraft?.takeIf { it != profile.routeWarehouseHomeRoundTripKm.orEmpty() }
-                            if (updated != profile || distanceUpdate != null) auth.updateProfile(updated, distanceUpdate)
+                            val mileageUpdate = RouteMileageUpdate(
+                                roundTripKm = roundTripDraft?.takeIf { it != profile.routeWarehouseHomeRoundTripKm.orEmpty() },
+                                homeToWarehouseKm = homeToWarehouseDraft?.takeIf { it != profile.routeHomeToWarehouseKm.orEmpty() },
+                                warehouseToHomeKm = warehouseToHomeDraft?.takeIf { it != profile.routeWarehouseToHomeKm.orEmpty() },
+                                estimateNonWorkingMileage = estimateDraft?.takeIf { it != (profile.routeEstimateNonWorkingMileage == true) },
+                            )
+                            if (updated != profile || mileageUpdate != RouteMileageUpdate()) {
+                                auth.updateProfile(updated, mileageUpdate)
+                            }
                             onBack()
                         } catch (error: CancellationException) { throw error }
                         catch (error: Exception) { snackbars.showSnackbar(error.message ?: "Не удалось сохранить настройки маршрута.") }
@@ -372,23 +387,39 @@ private fun RouteSettingsPage(session: AppSession, offline: Boolean, auth: AuthR
             item { SettingsSectionLabel("Адреса") }
             item { OutlinedTextField(warehouse, { warehouse = it }, Modifier.fillMaxWidth(), label = { Text("Склад") }, enabled = !busy && !offline) }
             item { OutlinedTextField(home, { home = it }, Modifier.fillMaxWidth(), label = { Text("Дом") }, enabled = !busy && !offline) }
-            item {
-                OutlinedTextField(
-                    value = roundTripKm,
-                    onValueChange = { roundTripDraft = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Склад → дом → склад, км") },
-                    supportingText = {
-                        Text(if (validRoundTrip) "Прибавляется один раз за день в ГСМ-отчёте." else "Введите целое число от 0 до 99 999 999.")
-                    },
-                    singleLine = true,
-                    isError = !validRoundTrip,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            item { SettingsSectionLabel("Пробег между маршрутами") }
+            item { RouteDistanceField("Дом → склад, км", homeToWarehouseKm, !busy && !offline) { homeToWarehouseDraft = it } }
+            item { RouteDistanceField("Склад → дом, км", warehouseToHomeKm, !busy && !offline) { warehouseToHomeDraft = it } }
+            item { RouteDistanceField("Склад → дом → склад, км", roundTripKm, !busy && !offline) { roundTripDraft = it } }
+            item { SettingsGroup {
+                SettingsToggle(
+                    title = "Оценивать пробег в нерабочие дни",
+                    subtitle = "Добавляет оценочный пробег за дни без маршрута между выездами.",
+                    checked = estimateNonWorkingMileage,
                     enabled = !busy && !offline,
+                    onChange = { estimateDraft = it },
                 )
-            }
+            } }
         }
     }
+}
+
+private fun isValidRouteDistance(value: String): Boolean = value.length <= 8 && value.all { it in '0'..'9' }
+
+@Composable
+private fun RouteDistanceField(title: String, value: String, enabled: Boolean, onChange: (String) -> Unit) {
+    val valid = isValidRouteDistance(value)
+    OutlinedTextField(
+        value = value,
+        onValueChange = onChange,
+        modifier = Modifier.fillMaxWidth(),
+        label = { Text(title) },
+        supportingText = if (valid) null else { { Text("Введите целое число от 0 до 99 999 999.") } },
+        singleLine = true,
+        isError = !valid,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+        enabled = enabled,
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

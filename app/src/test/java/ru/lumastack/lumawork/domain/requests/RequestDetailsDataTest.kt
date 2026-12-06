@@ -2,6 +2,7 @@ package ru.lumastack.lumawork.domain.requests
 
 import org.junit.Assert.*
 import org.junit.Test
+import java.time.Duration
 import ru.lumastack.lumawork.domain.simpleone.SimpleOneRequest
 import ru.lumastack.lumawork.domain.simpleone.SimpleOneRequestSource
 
@@ -26,8 +27,11 @@ class RequestDetailsDataTest {
         val data = RequestDetailsData(request)
         assertEquals("23 окт., 14:00", data.deadlineText)
         val now = java.time.LocalDateTime.of(2026, 10, 23, 12, 30)
-        assertEquals(RequestDetailSLA(.625f, "Осталось 1 ч. 30 м.", false), data.sla(now))
-        assertEquals(RequestDetailSLA(1f, "Просрочено на 0 ч. 30 м.", true), data.sla(now.plusHours(2)))
+        assertEquals(Duration.ofMinutes(90), data.slaRemaining(now))
+        assertEquals(RequestDetailSLA(.625f, "Осталось 1 ч. 30 мин.", false), data.sla(now))
+        assertEquals(RequestDetailSLA(1f, "Просрочено на 30 мин.", true), data.sla(now.plusHours(2)))
+        assertEquals(RequestDetailSLA(0f, "Осталось 4 дн. 20 ч.", false), data.sla(now.minusDays(4).minusHours(19)))
+        assertEquals(RequestDetailSLA(1f, "Просрочено на 2 дн. 1 ч.", true), data.sla(now.plusDays(2).plusHours(3)))
         assertEquals(0f, data.sla(now.minusHours(4))!!.progress)
         assertNull(RequestDetailsData(request.copy(tableFields = emptyMap(), deadline = request.registeredAt)).sla(now))
     }

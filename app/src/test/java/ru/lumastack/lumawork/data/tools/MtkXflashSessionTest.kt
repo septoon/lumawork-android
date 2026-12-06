@@ -27,12 +27,49 @@ class MtkXflashSessionTest {
     private fun query(payload: ByteArray) = mtkStatus() + mtkStatus() + mtkFrame(payload) + mtkStatus()
     private fun initialized() = mtkStatus() + mtkStatus() + mtkStatus(0x434e5953) +
         query("preloader".toByteArray()) + mtkStatus() + mtkStatus() + mtkStatus(0x434e5953)
-    private fun target(sla: Int = 0, hw: Int = 0x0717, userSize: Long = 0x7454f8000): ByteArray {
+    private fun target(sla: Int = 0, hw: Int = 0x0717, userSize: Long = 0x7454f8000, cid: ByteArray = ByteArray(16)): ByteArray {
         val fw = ByteArray(68)
         val ram = mtkLongs(1,0x200000,0x40000,2,0x40000000,0x80000000)
-        val emmc = mtkWords(1,512) + mtkLongs(0x400000,0x400000,0x400000,0,0,0,0,userSize) + ByteArray(32)
+        val emmc = mtkWords(1,512) + mtkLongs(0x400000,0x400000,0x400000,0,0,0,0,userSize) + cid + ByteArray(16)
         val chip = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN).putShort(hw.toShort()).putShort(0x8a00.toShort()).putShort(0xca01.toShort()).putShort(0x0200).putShort(1).putShort(0).array()
         return query(fw) + query(mtkWords(sla)) + query(ram) + query(emmc) + query(chip) + query(mtkWords(2097152,2097152)) + query(mtkWords(100))
+    }
+    @Test fun recovery_authorizes_same_emmc_without_boot_header_and_rejects_another_terminal() {
+        val layout = mtkP8LayoutFixture()
+        val (primary, backup) = mtkGptFixture(userSize = layout.userSize, partitions = layout.partitions)
+        fun table(bytes: ByteArray) = mtkStatus() + mtkStatus() + mtkFrame(mtkLongs(bytes.size.toLong())) +
+            mtkStatus() + mtkFrame(bytes) + mtkStatus()
+        val originalCid = ByteArray(16) { it.toByte() }
+        val boot = ByteArray(4096).apply {
+            "ANDROID!".toByteArray().copyInto(this)
+            ByteBuffer.wrap(this).order(ByteOrder.LITTLE_ENDIAN).putInt(36, 2048).putInt(40, 2)
+            MTK_P8_BOARD.toByteArray().copyInto(this, 48)
+        }
+        val originalReplies = initialized() + target(userSize = layout.userSize, cid = originalCid) + table(primary) + table(backup) +
+            mtkStatus() + mtkStatus() + mtkStatus() + mtkFrame(boot) + mtkStatus()
+        val originalSession = MtkXflashSession(MtkStreamWire(MtkFakeIo(originalReplies)), stage, stage2)
+        val original = originalSession.inspectLayout(originalSession.inspectTarget())
+        val checkpoints = MtkInstallState(target = original, packageHash = "sha").keepRecoveryCheckpoint().recoveryCheckpoints
+        val differentCid = ByteArray(16) { (it + 1).toByte() }
+        val (changedPrimary, changedBackup) = mtkGptFixture(userSize = layout.userSize, partitions = layout.partitions, diskGuid = 4)
+        assertEquals(layout, parseMtkGpt(changedPrimary, changedBackup, layout.userSize))
+        for ((cid, p, b) in listOf(Triple(originalCid, primary, backup), Triple(differentCid, primary, backup),
+            Triple(originalCid, changedPrimary, changedBackup))) {
+            val replies = initialized() + target(userSize = layout.userSize, cid = cid) + table(p) + table(b)
+            val io = MtkFakeIo(replies)
+            val session = MtkXflashSession(MtkStreamWire(io), stage, stage2, storageWrites = true)
+            val target = session.inspectTarget()
+            if (cid === originalCid && p === primary) {
+                val verified = session.inspectRecoveryLayout(target, checkpoints, "sha")
+                assertTrue(verified.compatible)
+                session.upgradeAgent(verified) {}
+            } else {
+                assertThrows(MtkProtocolException::class.java) { session.inspectRecoveryLayout(target, checkpoints, "sha") }
+                assertThrows(IllegalStateException::class.java) { session.upgradeAgent(target) {} }
+            }
+            assertFalse(sentFrames(io.output.toByteArray()).any { it.contentEquals(mtkWords(0x010005)) }) // No boot_a read.
+            assertFalse(sentFrames(io.output.toByteArray()).any { it.contentEquals(mtkWords(0x010003)) }) // No format during identification.
+        }
     }
     @Test fun verified_session_passes_64gb_geometry_to_its_bound_upgrade_writer() {
         val size=62528684032L;val layout=mtkP8LayoutFixture(size)

@@ -182,7 +182,7 @@ class SimpleOneViewModel(
         }
     }
 
-    fun refreshAnalytics() { loadClosedArchive() }
+    fun refreshAnalytics() { loadClosedArchive(allowRankingBaseline = true) }
     fun refreshClosedRequests() { loadClosedArchive() }
 
     fun signOut() {
@@ -285,7 +285,7 @@ class SimpleOneViewModel(
         }
     }
 
-    private fun loadClosedArchive(scope: ClosedRequestsSyncScope = ClosedRequestsSyncScope.All): Job? {
+    private fun loadClosedArchive(scope: ClosedRequestsSyncScope = ClosedRequestsSyncScope.All, allowRankingBaseline: Boolean = false): Job? {
         val current = state.value
         if (startOffline || current.isInitializing || current.isRestoringClosedArchive || current.isClosedLoading || archiveJob?.isActive == true) return null
         if (!current.isAuthorized) { mutableState.update { it.copy(showConnection = true) }; return null }
@@ -295,6 +295,7 @@ class SimpleOneViewModel(
         val job = viewModelScope.launch {
             try {
                 val archive = repository.refreshClosedArchive(ownerUserId, mutableState.value.snapshot, scope,
+                    allowRankingBaseline = allowRankingBaseline,
                     onArchiveUpdated = { checkpoint ->
                         val prepared = prepareArchive(checkpoint)
                         if (epoch == sessionEpoch) mutableState.update { it.copy(closedArchive = checkpoint,

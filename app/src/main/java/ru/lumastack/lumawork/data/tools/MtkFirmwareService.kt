@@ -14,7 +14,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import ru.lumastack.lumawork.MainActivity
 import ru.lumastack.lumawork.R
 
-internal data class MtkFirmwareRequest(val initial: MtkInstallState,val pkg: MtkFirmwarePackage,val device: String,val deviceId: Int)
+internal data class MtkFirmwareRequest(val initial: MtkInstallState, val pkg: MtkFirmwarePackage, val device: String,
+    val deviceId: Int, val recovery: Boolean)
 internal object MtkFirmwareRuntime {
     val mutable=MutableStateFlow<MtkInstallState?>(null)
     val state=mutable.asStateFlow()
@@ -53,15 +54,31 @@ class MtkFirmwareService : Service() {
     override fun onStartCommand(intent: Intent?,flags: Int,startId: Int): Int {
         if(job?.isActive==true) return START_NOT_STICKY
         val request=MtkFirmwareRuntime.request
-        if(request==null || stopRequested==request.initial.operationId || intent?.getStringExtra("operation")!=request.initial.operationId ||
-            terminalOperationGate.owner.value!=request.initial.operationId || MtkFirmwareRuntime.state.value?.active!=true) {
+        if(request==null || intent?.getStringExtra("operation")!=request.initial.operationId ||
+            terminalOperationGate.owner.value!=request.initial.operationId) {
             stopSelf();return START_NOT_STICKY
         }
         snapshot=request.initial;store=MtkFirmwareStore(this,snapshot.owner)
+        if (MtkFirmwareRuntime.state.value?.active != true) {
+            snapshot = snapshot.copy(phase = MtkInstallPhase.Interrupted)
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        if (stopRequested == snapshot.operationId) {
+            terminal(CancellationException("Операция остановлена до запуска USB-службы."))
+            stopSelf()
+            return START_NOT_STICKY
+        }
         try {
             if(Build.VERSION.SDK_INT>=29) startForeground(NOTIFICATION,notification(),ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
             else startForeground(NOTIFICATION,notification())
-        } catch(failure: Exception) { terminal(failure);stopSelf();return START_NOT_STICKY }
+        } catch (failure: Exception) {
+            terminal(failure)
+            job = scope.launch {
+                try { archiveOutcome() } finally { stopSelf() }
+            }
+            return START_NOT_STICKY
+        }
         job=scope.launch {
             try {
                 wake=(getSystemService(POWER_SERVICE) as PowerManager).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"LumaWork:UniTodiP8").apply { acquire(30*60_000L) }
@@ -87,9 +104,15 @@ class MtkFirmwareService : Service() {
                         val info=preloader.inspect()
                         publish(snapshot.copy(phase=MtkInstallPhase.LoadingAgent,info=info,agentStarted=true,detail="Проверка и запуск исходного агента в RAM…"))
                         val agent=preloader.loadUpgradeAgent(request.pkg)
-                        val target=agent.inspectLayout(agent.inspectTarget(info))
+                        val inspected = agent.inspectTarget(info)
+                        val target = if (request.recovery) {
+                            publish(snapshot.copy(detail = "Сверка eMMC и GPT с сохранённой прошивкой…"))
+                            agent.inspectRecoveryLayout(inspected, snapshot.recoveryCheckpoints, request.pkg.sha256)
+                        } else agent.inspectLayout(inspected)
                         require(target.compatible) { "BOM или GPT не соответствуют проверенному P8KC. FORMAT не отправлен." }
-                        publish(snapshot.copy(target=target,detail="BOM и разметка P8KC подтверждены. Подготовка Firmware Upgrade…"))
+                        val verified = if (request.recovery) "Терминал и комплект совпали с прерванной прошивкой."
+                            else "BOM и разметка P8KC подтверждены."
+                        publish(snapshot.copy(target=target,detail="$verified eMMC USER ${target.emmc.userSize} байт. Подготовка Firmware Upgrade…"))
                         MtkFirmwareWorkflow(agent.upgradeAgent(target,checkpoint),checkpoint=checkpoint,event={ event ->
                             val next=snapshot.afterWriteEvent(event)
                             val force=next.phase!=snapshot.phase || next.pendingAction!=snapshot.pendingAction || next.lastAcknowledgedAction!=snapshot.lastAcknowledgedAction ||
@@ -102,13 +125,30 @@ class MtkFirmwareService : Service() {
             finally {
                 runCatching { link.getAndSet(null)?.close() }
                 wake?.let { if(it.isHeld) it.release() };wake=null
-                stopForeground(STOP_FOREGROUND_REMOVE);stopSelf()
+                try { withContext(NonCancellable) { archiveOutcome() } }
+                finally {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                }
             }
         }
         return START_NOT_STICKY
     }
+
+    private suspend fun archiveOutcome() {
+        runCatching { FirmwareHistoryStore(FileToolsStore(this)).recordMtkInspection(snapshot.owner, snapshot) }
+            .onFailure { android.util.Log.w("MtkFirmware", "Не удалось сохранить историю прошивки P8", it) }
+    }
+
     private fun publish(value: MtkInstallState,force: Boolean=true) {
-        snapshot=value.copy(updatedAt=System.currentTimeMillis())
+        val time = System.currentTimeMillis()
+        val previous = snapshot
+        snapshot = value.copy(updatedAt = time)
+        if (previous.phase != value.phase || previous.detail != value.detail) snapshot = snapshot.logFirmware(time)
+        if (previous.pendingAction != value.pendingAction) value.pendingAction?.let { snapshot = snapshot.logFirmware(time, "Команда: $it") }
+        if (previous.lastAcknowledgedAction != value.lastAcknowledgedAction) value.lastAcknowledgedAction?.let {
+            snapshot = snapshot.logFirmware(time, "Подтверждено: $it")
+        }
         val now=SystemClock.elapsedRealtime()
         if(force || now-lastPersist>=500) {
             try { store.write(snapshot) }
@@ -128,9 +168,13 @@ class MtkFirmwareService : Service() {
         }
         val phase=if(snapshot.destructiveStarted) MtkInstallPhase.RecoveryRequired else if(failure is CancellationException) MtkInstallPhase.Interrupted else MtkInstallPhase.Failed
         val detail=(failure.message ?: "Сеанс P8 остановлен.")+if(snapshot.destructiveStarted)
-            " Требуется проверка и восстановление штатным Agenew. Команды не повторяются автоматически."
+            " Требуется восстановление терминала."
             else " Команды изменения eMMC не отправлялись. Отсоедините USB и перезапустите терминал."
-        snapshot=snapshot.copy(phase=phase,detail=detail,usbPermission=false,updatedAt=System.currentTimeMillis())
+        val time = System.currentTimeMillis()
+        if (snapshot.fileName != null && snapshot.totalBytes > 0L) {
+            snapshot = snapshot.logFirmware(time, "${snapshot.fileName}: ${snapshot.bytes} / ${snapshot.totalBytes} байт перед остановкой.")
+        }
+        snapshot=snapshot.copy(phase=phase,detail=detail,usbPermission=false,updatedAt=time).logFirmware(time)
         runCatching { store.write(snapshot) };MtkFirmwareRuntime.mutable.value=snapshot
     }
     private fun notification(): Notification {
@@ -156,10 +200,11 @@ class MtkFirmwareService : Service() {
         private const val NOTIFICATION=0x4d544b
         @Volatile private var instance: MtkFirmwareService?=null
         @Volatile private var stopRequested: String?=null
-        internal fun start(context: Context,state: MtkInstallState,pkg: MtkFirmwarePackage,device: String,deviceId: Int)=synchronized(this) {
+        internal fun start(context: Context,state: MtkInstallState,pkg: MtkFirmwarePackage,device: String,deviceId: Int,
+            recovery: Boolean = false)=synchronized(this) {
             check(instance==null && MtkFirmwareRuntime.state.value?.active!=true) { "Служба P8 ещё занята." }
             check(terminalOperationGate.owner.value==state.operationId && state.usbPermission && !state.destructiveStarted)
-            MtkFirmwareRuntime.request=MtkFirmwareRequest(state,pkg,device,deviceId)
+            MtkFirmwareRuntime.request=MtkFirmwareRequest(state,pkg,device,deviceId,recovery)
             MtkFirmwareRuntime.mutable.value=state;stopRequested=null
             try { ContextCompat.startForegroundService(context,Intent(context,MtkFirmwareService::class.java).putExtra("operation",state.operationId));Unit }
             catch(failure: Exception) { MtkFirmwareRuntime.mutable.value=null;MtkFirmwareRuntime.request=null;throw failure }

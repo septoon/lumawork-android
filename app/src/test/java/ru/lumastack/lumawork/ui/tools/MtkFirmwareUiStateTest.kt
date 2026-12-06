@@ -25,6 +25,17 @@ class MtkFirmwareUiStateTest {
         assertFalse(complete.active)
         assertEquals(complete,complete.recover())
     }
+    @Test fun recovery_remains_available_after_reset_with_the_same_prepared_package() {
+        val (pkg, _) = mtkWritePackage(temp.root)
+        val interrupted = MtkInstallState(phase = MtkInstallPhase.RecoveryRequired, destructiveStarted = true,
+            packageDirectory = pkg.directory.path, packageHash = pkg.sha256,
+            target = mtkWriteTarget().copy(recoveryIdentityAvailable = true, gptContentSha256 = "b".repeat(64)))
+        val ready = MtkFirmwareUiState(installation = interrupted.recover().resetForNewOperation("retry"),
+            firmware = pkg, agentVerified = true, loading = false)
+        assertTrue(ready.canStartRecovery)
+        assertFalse(ready.copy(firmware = pkg.copy(sha256 = "wrong package")).canStartRecovery)
+        assertFalse(ready.copy(serviceRunning = true).canStartRecovery)
+    }
     @Test fun write_speed_uses_confirmed_bytes_decimal_megabytes_and_excludes_preparation_time() {
         val speed=MtkWriteSpeed()
         assertNull(speed.sample(0,0))

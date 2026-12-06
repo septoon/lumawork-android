@@ -8,6 +8,7 @@ import java.nio.ByteOrder
 import java.util.concurrent.atomic.AtomicBoolean
 
 fun isMtkPreloader(vendorId: Int, productId: Int) = vendorId == 0x0e8d && productId == 0x2000
+internal fun isMtkBootRom(vendorId: Int, productId: Int) = vendorId == 0x0e8d && productId == 0x0003
 internal data class MtkUsbCandidate(val key: String, val deviceId: Int, val epoch: Long, val permission: Boolean)
 internal class MtkUsbSelection {
     fun select(candidates: List<MtkUsbCandidate>): MtkUsbCandidate? {

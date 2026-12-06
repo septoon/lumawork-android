@@ -17,6 +17,8 @@ import kotlinx.serialization.Serializable
     val fingerprint: String, val deviceFirmwareInfoSize: Int,
     val gpt: MtkGptInfo? = null,
     val boardName: String? = null,
+    val recoveryIdentityAvailable: Boolean = false,
+    val gptContentSha256: String? = null,
 ) {
     // This is the same software BOM compatibility field used by Agenew, not a hardware/eFuse attestation.
     val modelConfirmed: Boolean get() = boardName == MTK_P8_BOARD && chip.hwCode == 0x0717 &&
@@ -192,15 +194,31 @@ class MtkXflashSession internal constructor(wire: MtkWire, private val stage2: M
         val category = query(0x040009)
         if (category.size != 4 || ByteBuffer.wrap(category).order(ByteOrder.LITTLE_ENDIAN).int != 100)
             throw MtkProtocolException("MTK: агент не подтвердил тип таблицы GPT.")
-        val fingerprint = mtkSha256(chipBytes + emmcBytes.copyOfRange(72,88))
-        return MtkTargetInfo(chip, ram, emmc, writeLength, readLength, "GPT", fingerprint, firmware.size).also { inspectedTarget = it }
+        val cid = emmcBytes.copyOfRange(72, 88)
+        val fingerprint = mtkSha256(chipBytes + cid)
+        return MtkTargetInfo(chip, ram, emmc, writeLength, readLength, "GPT", fingerprint, firmware.size,
+            recoveryIdentityAvailable = cid.any { it != cid[0] }).also { inspectedTarget = it }
     }
-    fun inspectLayout(target: MtkTargetInfo): MtkTargetInfo {
+
+    fun inspectLayout(target: MtkTargetInfo): MtkTargetInfo = inspectLayout(target) { current ->
+        val gpt = requireNotNull(current.gpt)
+        if (gpt.matchesP8Profile) MtkBootBoardReader(codec).inspect(gpt.partitions.single { it.name == "boot_a" }, target.emmc.userSize)
+        else null
+    }
+
+    internal fun inspectRecoveryLayout(target: MtkTargetInfo, checkpoints: List<MtkRecoveryCheckpoint>,
+        packageHash: String): MtkTargetInfo = inspectLayout(target) { current ->
+        // FORMAT can erase the boot header used for BOM detection. Bind to the prior verified BOM on this eMMC.
+        checkpoints.singleOrNull { it.matches(current, packageHash) }?.boardName
+            ?: throw MtkProtocolException("Восстановление остановлено: eMMC, GPT или комплект не совпадают с сохранённой попыткой.")
+    }
+
+    private fun inspectLayout(target: MtkTargetInfo, readBoard: (MtkTargetInfo) -> String?): MtkTargetInfo {
         check(target === inspectedTarget && !layoutAttempted) { "Для чтения GPT нужен проверенный агент в том же сеансе. Повтор после ошибки запрещён." }
         layoutAttempted = true
-        val gpt = MtkGptReader(codec).inspect(target.emmc.userSize)
-        val board = if (gpt.matchesP8Profile) MtkBootBoardReader(codec).inspect(gpt.partitions.single { it.name == "boot_a" },target.emmc.userSize) else null
-        return target.copy(gpt = gpt,boardName = board).also { inspectedTarget = it }
+        val (layout, contentHash) = MtkGptReader(codec).inspectWithDigest(target.emmc.userSize)
+        val current = target.copy(gpt = layout, gptContentSha256 = contentHash)
+        return current.copy(boardName = readBoard(current)).also { inspectedTarget = it }
     }
     private fun query(control: Int): ByteArray {
         // Every mandatory response is acknowledged before the next command.

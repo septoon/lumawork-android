@@ -24,10 +24,16 @@ class WorkStatisticsSyncCoordinator(
     private val mutex = Mutex()
     private var active: WorkStatisticsPass? = null
     private var uploadJob: Job? = null
+    private var baselineJob: Job? = null
     private val mutableNotice = MutableStateFlow<String?>(null)
     val notice = mutableNotice.asStateFlow()
+    private val mutablePublicationRevision = MutableStateFlow(0L)
+    val publicationRevision = mutablePublicationRevision.asStateFlow()
 
-    suspend fun begin(owner: String, sourceUserId: String, fingerprint: String): WorkStatisticsPass {
+    suspend fun begin(owner: String, sourceUserId: String, fingerprint: String): WorkStatisticsPass =
+        checkNotNull(begin(owner, sourceUserId, fingerprint, allowBaseline = true))
+
+    internal suspend fun begin(owner: String, sourceUserId: String, fingerprint: String, allowBaseline: Boolean): WorkStatisticsPass? {
         val identity = currentIdentity()?.takeIf { it.owner == owner && it.fingerprint == fingerprint }
             ?: throw CancellationException("Statistics session changed")
         return mutex.withLock {
@@ -36,9 +42,11 @@ class WorkStatisticsSyncCoordinator(
             val previous = disk.read(owner)
             checkIdentity(identity)
             val generation = previous.generation + 1
+            val forceBaseline = previous.requiresBaseline(owner, sourceUserId, fingerprint, now().toEpochMilli())
             // Before any archive commit. A crash after this write always forces a full source baseline.
             disk.write(owner, previous.copy(dirty = true, generation = generation, pending = null))
             checkIdentity(identity)
+            if (forceBaseline && !allowBaseline) return@withLock null
             val revision = try {
                 api.me(identity.token).also {
                     require(it.rulesVersion == 1 && it.serverRevision >= 0 && it.sourceUserId == sourceUserId)
@@ -46,8 +54,7 @@ class WorkStatisticsSyncCoordinator(
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { null }
             checkIdentity(identity)
-            WorkStatisticsPass(identity, sourceUserId, generation, previous.index,
-                previous.requiresBaseline(owner, sourceUserId, fingerprint, now().toEpochMilli()), revision).also { active = it }
+            WorkStatisticsPass(identity, sourceUserId, generation, previous.index, forceBaseline, revision).also { active = it }
         }
     }
     suspend fun commit(pass: WorkStatisticsPass, index: WorkSourceIndex, publishable: Boolean) = mutex.withLock {
@@ -69,6 +76,23 @@ class WorkStatisticsSyncCoordinator(
     }
     suspend fun end(pass: WorkStatisticsPass) = withContext(NonCancellable) {
         mutex.withLock { if (active === pass) active = null }
+    }
+
+    /** A fast archive sync can leave an expired or missing statistics index to rebuild. */
+    internal fun scheduleBaseline(owner: String, fingerprint: String, refresh: suspend () -> Unit) {
+        val identity = currentIdentity()?.takeIf { it.owner == owner && it.fingerprint == fingerprint } ?: return
+        synchronized(this) {
+            if (baselineJob?.isActive == true) return
+            baselineJob = scope.launch {
+                try {
+                    checkIdentity(identity)
+                    refresh()
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) {
+                    if (currentIdentity() == identity) mutableNotice.value = "Не удалось обновить статистику рейтинга. Повторим при следующем обновлении заявок."
+                }
+            }
+        }
     }
     /** Invoked only after archiveMutex is released, and on foreground. */
     fun resumePending() {
@@ -101,6 +125,7 @@ class WorkStatisticsSyncCoordinator(
                 if (state.pending == pending && active == null) {
                     disk.write(identity.owner, state.copy(pending = null))
                     mutableNotice.value = null
+                    mutablePublicationRevision.value += 1
                 }
             }
             return false
@@ -119,6 +144,7 @@ class WorkStatisticsSyncCoordinator(
     fun stopRetries() { synchronized(this) { uploadJob?.cancel(); uploadJob = null } }
     suspend fun clear() = mutex.withLock {
         uploadJob?.cancel(); uploadJob = null; active = null
+        synchronized(this) { baselineJob?.cancel(); baselineJob = null }
         disk.clear(); mutableNotice.value = null
     }
     private fun checkIdentity(identity: StatisticsIdentity) {

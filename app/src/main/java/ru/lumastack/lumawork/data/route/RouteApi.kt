@@ -28,6 +28,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import ru.lumastack.lumawork.domain.route.RouteDayRecord
+import ru.lumastack.lumawork.domain.route.RouteEndpointKind
 import ru.lumastack.lumawork.domain.route.RouteWorkType
 import ru.lumastack.lumawork.domain.route.RouteSettings
 import ru.lumastack.lumawork.domain.route.RouteStop
@@ -231,6 +232,8 @@ class OkHttpRouteApi(
         put("workType", record.workType.wireValue)
         putNullable("distanceKm", record.distanceKm)
         putNullable("periodStartOdometer", record.periodStartOdometer)
+        record.startEndpointKind?.let { put("startEndpointKind", it.wireValue) }
+        record.finishEndpointKind?.let { put("finishEndpointKind", it.wireValue) }
         put("sent", true)
         put("stops", buildJsonArray {
             record.stops.forEach { stop ->
@@ -284,6 +287,8 @@ class RoutePayloadParser {
                 fuelLiters = raw.double("fuelLiters", "fuel_liters"),
                 fuelCostRub = raw.double("fuelCostRub", "fuel_cost_rub"),
                 sent = raw.boolean("sent") ?: false,
+                startEndpointKind = raw.endpointKind("startEndpointKind"),
+                finishEndpointKind = raw.endpointKind("finishEndpointKind"),
             ),
             date,
             settings,
@@ -348,6 +353,9 @@ class RoutePayloadParser {
         }
     }
 }
+
+private fun JsonObject.endpointKind(key: String): RouteEndpointKind? =
+    RouteEndpointKind.entries.firstOrNull { it.wireValue == string(key) }
 
 private suspend fun Call.awaitRoute(): Response = suspendCancellableCoroutine { continuation ->
     continuation.invokeOnCancellation { cancel() }

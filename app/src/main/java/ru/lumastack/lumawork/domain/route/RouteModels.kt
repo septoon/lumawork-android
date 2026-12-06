@@ -53,6 +53,8 @@ data class RouteDayRecord(
     val workType: RouteWorkType = RouteWorkType.Pos,
     val queuedForSend: Boolean = false,
     val hasManualEndpointSelection: Boolean = false,
+    val startEndpointKind: RouteEndpointKind? = null,
+    val finishEndpointKind: RouteEndpointKind? = null,
 )
 
 /** Archive snapshots and editor drafts are separate: a server report wins for the same day/type. */
@@ -84,8 +86,25 @@ data class RouteSettings(
     }
 }
 
-enum class RouteEndpointKind(val title: String) { Warehouse("Склад"), Home("Дом") }
+@Serializable
+enum class RouteEndpointKind(val title: String, val wireValue: String) {
+    @SerialName("warehouse") Warehouse("Склад", "warehouse"),
+    @SerialName("home") Home("Дом", "home");
+}
 enum class RouteEndpointRole(val title: String) { Start("Старт"), Finish("Финиш") }
+
+fun RouteDayRecord.withEndpointKinds(settings: RouteSettings): RouteDayRecord {
+    fun kindFor(stop: RouteStop?): RouteEndpointKind? {
+        val address = normalizeRouteAddress(stop?.address.orEmpty()).takeIf(String::isNotBlank) ?: return null
+        return RouteEndpointKind.entries.firstOrNull {
+            address.equals(normalizeRouteAddress(settings.address(it)), ignoreCase = true)
+        }
+    }
+    return copy(
+        startEndpointKind = startEndpointKind ?: kindFor(stops.firstOrNull()),
+        finishEndpointKind = finishEndpointKind ?: kindFor(stops.lastOrNull()),
+    )
+}
 
 fun defaultRouteDay(date: String, settings: RouteSettings, workType: RouteWorkType = RouteWorkType.Pos,
     startKind: RouteEndpointKind = RouteEndpointKind.Warehouse): RouteDayRecord = RouteDayRecord(
@@ -125,6 +144,7 @@ fun previousRouteFinishKind(records: List<RouteDayRecord>, date: String, workTyp
     val previous = sameDay ?: records.filter { it.date < date && !excludedDates.excludesRoute(it.date, it.workType) &&
         (it.hasWorkData() || it.sent || it.distanceKm != null) }
         .maxWithOrNull(compareBy<RouteDayRecord> { it.date }.thenBy { it.workType == workType })
+    previous?.finishEndpointKind?.let { return it }
     val finish = previous?.stops?.lastOrNull()?.address?.trim().orEmpty()
     return if (settings.homeAddress.isNotBlank() && finish.equals(settings.homeAddress.trim(), ignoreCase = true))
         RouteEndpointKind.Home else RouteEndpointKind.Warehouse

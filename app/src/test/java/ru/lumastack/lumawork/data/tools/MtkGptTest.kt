@@ -7,7 +7,7 @@ import org.junit.Assert.*
 import org.junit.Test
 
 internal fun mtkGptFixture(userSize: Long = 31289507840L, name: String = "proinfo", first: Long = 64, last: Long = 127,
-    partitions: List<MtkPartition>? = null): Pair<ByteArray,ByteArray> {
+    partitions: List<MtkPartition>? = null, diskGuid: Long = 3): Pair<ByteArray,ByteArray> {
     val total = userSize / 512
     val entries = ByteArray(16384)
     ByteBuffer.wrap(entries).order(ByteOrder.LITTLE_ENDIAN).apply {
@@ -28,7 +28,7 @@ internal fun mtkGptFixture(userSize: Long = 31289507840L, name: String = "proinf
         val h = ByteBuffer.allocate(512).order(ByteOrder.LITTLE_ENDIAN)
         h.put("EFI PART".toByteArray()); h.putInt(0x10000); h.putInt(92); h.putInt(0); h.putInt(0)
         h.putLong(current); h.putLong(other); h.putLong(34); h.putLong(total-34)
-        h.putLong(3); h.putLong(0); h.putLong(table); h.putInt(128); h.putInt(128)
+        h.putLong(diskGuid); h.putLong(0); h.putLong(table); h.putInt(128); h.putInt(128)
         h.putInt(CRC32().apply { update(entries) }.value.toInt())
         val bytes = h.array(); val crc = CRC32().apply { update(bytes,0,92) }.value.toInt()
         ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).putInt(16,crc)

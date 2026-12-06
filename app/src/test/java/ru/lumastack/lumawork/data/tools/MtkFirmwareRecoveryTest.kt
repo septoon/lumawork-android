@@ -7,6 +7,38 @@ import org.junit.rules.TemporaryFolder
 import java.io.File
 
 class MtkFirmwareRecoveryTest {
+    @Test fun interrupted_upgrade_retains_verified_device_after_reset() {
+        val target = mtkWriteTarget().copy(recoveryIdentityAvailable = true, gptContentSha256 = "b".repeat(64))
+        val interrupted = MtkInstallState(owner = "engineer", operationId = "old", phase = MtkInstallPhase.PreparingStorage,
+            target = target, packageHash = "sha", destructiveStarted = true).recover()
+        val reset = interrupted.resetForNewOperation("new")
+        val checkpoint = reset.recoveryCheckpoints.single()
+        assertTrue(checkpoint.matches(target.copy(boardName = null), "sha"))
+        assertFalse(checkpoint.matches(target.copy(fingerprint = "another eMMC"), "sha"))
+        assertFalse(checkpoint.matches(target.copy(recoveryIdentityAvailable = false), "sha"))
+        assertFalse(checkpoint.matches(target.copy(gpt = mtkP8LayoutFixture(62528684032L)), "sha"))
+        assertFalse(checkpoint.matches(target.copy(gptContentSha256 = "c".repeat(64)), "sha"))
+        assertFalse(checkpoint.matches(target, "another bundle"))
+    }
+
+    @Test fun recovery_checkpoint_is_saved_before_storage_commands_and_cleared_only_after_final_ack() {
+        val target = mtkWriteTarget().copy(recoveryIdentityAvailable = true, gptContentSha256 = "b".repeat(64))
+        val before = MtkInstallState(operationId = "op", packageHash = "sha", target = target)
+        val pending = before.afterWriteEvent(MtkWriteEvent(MtkWritePhase.PreparingStorage, pendingAction = "start-download-info"))
+        assertEquals(1, pending.recoveryCheckpoints.size)
+        val resumed = pending.resetForNewOperation("retry").copy(target = target)
+        val complete = resumed.afterWriteEvent(MtkWriteEvent(MtkWritePhase.WriteComplete, acknowledgedAction = "finish"))
+        assertTrue(complete.recoveryCheckpoints.isEmpty())
+    }
+
+    @Test fun firmware_log_keeps_milestones_and_skips_repeated_progress_text() {
+        val before = MtkInstallState(startedAt = 100L, detail = "Запись super")
+        val first = before.logFirmware(101)
+        assertEquals(listOf(FirmwareLogEntry(101, "Запись super")), first.firmwareLog)
+        assertEquals(first.firmwareLog, first.logFirmware(102).firmwareLog)
+        assertEquals(listOf(101L, 103L), first.logFirmware(103, "Подтверждено download:super").firmwareLog.map { it.time })
+    }
+
     @Test fun new_preparation_clears_previous_write_intent_but_preserves_checked_package() {
         val previous=MtkInstallState(owner="engineer",operationId="old",phase=MtkInstallPhase.WriteComplete,
             destructiveStarted=true,pendingAction="finish",agentStarted=true,packageDirectory="package-good",packageHash="sha",bootConfirmedAt=123)

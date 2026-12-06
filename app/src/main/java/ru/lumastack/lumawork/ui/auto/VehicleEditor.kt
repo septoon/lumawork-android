@@ -1,5 +1,7 @@
 package ru.lumastack.lumawork.ui.auto
 
+import android.content.ClipData
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -9,27 +11,39 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
 import ru.lumastack.lumawork.domain.auto.Vehicle
 import ru.lumastack.lumawork.domain.auto.VehicleDraft
 import ru.lumastack.lumawork.domain.auto.VehicleDraftValidation
@@ -59,6 +73,13 @@ internal fun VehicleEditor(
     val originalDraft = remember(editingVehicle?.id) { editingVehicle?.let(::VehicleDraft) ?: VehicleDraft() }
     val step = VehicleEditorStep.entries[stepIndex]
     val showingSummary = editingVehicle != null && !editing
+    val clipboard = LocalClipboard.current
+    val scope = rememberCoroutineScope()
+    val copySnackbar = remember(editingVehicle?.id) { SnackbarHostState() }
+    var copyRevision by remember(editingVehicle?.id) { mutableIntStateOf(0) }
+    LaunchedEffect(showingSummary, copyRevision) {
+        if (showingSummary && copyRevision > 0) copySnackbar.showSnackbar("Скопировано")
+    }
     val validationError = when {
         showingSummary -> null
         editingVehicle != null -> VehicleDraftValidation.error(draft)
@@ -102,9 +123,17 @@ internal fun VehicleEditor(
         errorMessage = errorMessage ?: validationError,
         maxWidth = 760.dp,
         onBack = if (editingVehicle == null && stepIndex > 0) ({ stepIndex-- }) else null,
+        snackbarHostState = if (showingSummary) copySnackbar else null,
     ) {
         if (showingSummary) {
-            item(key = "vehicle:summary") { VehicleSummary(editingVehicle, imageContent) }
+            item(key = "vehicle:summary") {
+                VehicleSummary(editingVehicle, imageContent) { label, value ->
+                    scope.launch {
+                        clipboard.setClipEntry(ClipEntry(ClipData.newPlainText(label, value)))
+                        copyRevision++
+                    }
+                }
+            }
         } else {
             if (editingVehicle == null) {
                 item(key = "vehicle:progress") {
@@ -158,29 +187,42 @@ internal fun VehicleEditor(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun VehicleSummary(vehicle: Vehicle, imageContent: @Composable (Vehicle) -> Unit = {}) {
+private fun VehicleSummary(
+    vehicle: Vehicle,
+    imageContent: @Composable (Vehicle) -> Unit,
+    onCopy: (String, String) -> Unit,
+) {
     Column(verticalArrangement = Arrangement.spacedBy(24.dp)) {
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
             imageContent(vehicle)
-            vehicle.licensePlate?.takeIf(String::isNotBlank)?.let { SummaryChip(it, monospaced = true) }
+            vehicle.licensePlate.summaryValue()?.let { plate ->
+                SummaryChip(plate, onClick = { onCopy("Госномер", plate) }, monospaced = true)
+            }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                SummaryChip(vehicle.year?.toString() ?: "Год не указан")
-                SummaryChip(vehicle.colorName.summaryValue())
+                val year = vehicle.year?.toString()
+                val color = vehicle.colorName.summaryValue()
+                SummaryChip(year ?: "Год не указан", year?.let { { onCopy("Год выпуска", it) } })
+                SummaryChip(color ?: "Не указано", color?.let { { onCopy("Цвет", it) } })
                 if (vehicle.isPrimary) SummaryChip("Основной")
             }
         }
         SpecificationSection("Автомобиль", listOf("Марка" to vehicle.make.summaryValue(), "Модель" to vehicle.model.summaryValue(),
-            "Поколение" to vehicle.generation.summaryValue(), "Кузов" to vehicle.bodyType.summaryValue()))
+            "Поколение" to vehicle.generation.summaryValue(), "Кузов" to vehicle.bodyType.summaryValue()), onCopy)
         SpecificationSection("Документы", listOf("VIN" to vehicle.vin.summaryValue(), "СТС" to vehicle.sts.summaryValue(),
-            "ПТС" to vehicle.pts.summaryValue(), "Название" to vehicle.customName.summaryValue()), monospaced = true)
-        SpecificationSection("Параметры", listOf("Пробег" to (vehicle.currentMileageKm?.let { "$it км" } ?: "Не указано"),
-            "Объём" to (vehicle.engineVolumeCm3?.let { "$it см³" } ?: "Не указано"),
-            "Мощность" to (vehicle.enginePowerHp?.let { "$it л.с." } ?: "Не указано"), "Цвет" to vehicle.colorName.summaryValue()))
+            "ПТС" to vehicle.pts.summaryValue(), "Название" to vehicle.customName.summaryValue()), onCopy, monospaced = true)
+        SpecificationSection("Параметры", listOf("Пробег" to vehicle.currentMileageKm?.let { "$it км" },
+            "Объём" to vehicle.engineVolumeCm3?.let { "$it см³" },
+            "Мощность" to vehicle.enginePowerHp?.let { "$it л.с." }, "Цвет" to vehicle.colorName.summaryValue()), onCopy)
     }
 }
 
 @Composable
-private fun SpecificationSection(title: String, values: List<Pair<String, String>>, monospaced: Boolean = false) {
+private fun SpecificationSection(
+    title: String,
+    values: List<Pair<String, String?>>,
+    onCopy: (String, String) -> Unit,
+    monospaced: Boolean = false,
+) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(title.uppercase(), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -190,8 +232,15 @@ private fun SpecificationSection(title: String, values: List<Pair<String, String
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         HorizontalDivider()
                         Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(value, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold,
-                            fontFamily = if (monospaced) FontFamily.Monospace else FontFamily.Default)
+                        val modifier = Modifier.fillMaxWidth()
+                        SummaryValueText(
+                            value ?: "Не указано",
+                            if (value == null) modifier else modifier.clickable(role = Role.Button, onClickLabel = "Скопировать $label") {
+                                onCopy(label, value)
+                            },
+                            MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                            monospaced,
+                        )
                     }
                 }
             }
@@ -200,11 +249,31 @@ private fun SpecificationSection(title: String, values: List<Pair<String, String
 }
 
 @Composable
-private fun SummaryChip(value: String, monospaced: Boolean = false) {
-    Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
-        Text(value, Modifier.padding(horizontal = 12.dp, vertical = 7.dp), style = MaterialTheme.typography.labelMedium,
-            fontFamily = if (monospaced) FontFamily.Monospace else FontFamily.Default)
+private fun SummaryChip(value: String, onClick: (() -> Unit)? = null, monospaced: Boolean = false) {
+    val shape = RoundedCornerShape(20.dp)
+    Surface(shape = shape, color = MaterialTheme.colorScheme.surfaceVariant) {
+        val modifier = if (onClick == null) Modifier else Modifier.clickable(
+            role = Role.Button, onClickLabel = "Скопировать значение", onClick = onClick,
+        )
+        SummaryValueText(
+            value, modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+            MaterialTheme.typography.labelMedium, monospaced,
+        )
     }
+}
+
+@Composable
+private fun SummaryValueText(value: String, modifier: Modifier, style: TextStyle, monospaced: Boolean) {
+    Text(
+        value.lineSequence().joinToString(" "),
+        modifier,
+        style = style,
+        fontFamily = if (monospaced) FontFamily.Monospace else FontFamily.Default,
+        maxLines = 1,
+        softWrap = false,
+        overflow = TextOverflow.Ellipsis,
+        autoSize = TextAutoSize.StepBased(minFontSize = 9.sp, maxFontSize = style.fontSize, stepSize = 0.5.sp),
+    )
 }
 
 @Composable
@@ -288,4 +357,4 @@ private fun EditorHint(text: String) {
     Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
-private fun String?.summaryValue(): String = this?.trim()?.ifBlank { null } ?: "Не указано"
+private fun String?.summaryValue(): String? = this?.trim()?.takeIf(String::isNotEmpty)

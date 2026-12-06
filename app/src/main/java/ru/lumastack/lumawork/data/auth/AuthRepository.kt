@@ -63,8 +63,8 @@ class AuthRepository(
         }
     }
 
-    suspend fun updateProfile(profile: UserProfile, routeRoundTripKm: String? = null) = updateUser {
-        api.updateProfile(it, profile.copy(routeWarehouseHomeRoundTripKm = routeRoundTripKm))
+    suspend fun updateProfile(profile: UserProfile, routeMileage: RouteMileageUpdate = RouteMileageUpdate()) = updateUser {
+        api.updateProfile(it, routeMileage.applyTo(profile))
     }
     suspend fun syncRouteAddresses(simpleOneAuth: String? = null) = updateUser { api.syncRouteAddresses(it, simpleOneAuth) }
     /** Runs only from the explicit Save of an imported GSM draft. */
@@ -75,7 +75,7 @@ class AuthRepository(
         }
         val existing = current.profile ?: UserProfile()
         val filled = profile.fillingUserProfile(existing)
-        if (filled == existing) current else api.updateProfile(token, filled.copy(routeWarehouseHomeRoundTripKm = null))
+        if (filled == existing) current else api.updateProfile(token, RouteMileageUpdate().applyTo(filled))
     }
 
     suspend fun uploadAvatar(bytes: ByteArray) = updateUser { api.uploadAvatar(it, bytes) }
@@ -128,6 +128,20 @@ class AuthRepository(
         emailStore.save(value.user.email)
         mutableSession.value = value
     }
+}
+
+data class RouteMileageUpdate(
+    val roundTripKm: String? = null,
+    val homeToWarehouseKm: String? = null,
+    val warehouseToHomeKm: String? = null,
+    val estimateNonWorkingMileage: Boolean? = null,
+) {
+    internal fun applyTo(profile: UserProfile): UserProfile = profile.copy(
+        routeWarehouseHomeRoundTripKm = roundTripKm,
+        routeHomeToWarehouseKm = homeToWarehouseKm,
+        routeWarehouseToHomeKm = warehouseToHomeKm,
+        routeEstimateNonWorkingMileage = estimateNonWorkingMileage,
+    )
 }
 
 sealed interface RestoreResult {

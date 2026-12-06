@@ -3,6 +3,8 @@ package ru.lumastack.lumawork.ui.requests
 import ru.lumastack.lumawork.ui.theme.AppContentHorizontalPadding
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -43,10 +45,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
+import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
@@ -63,6 +70,7 @@ import ru.lumastack.lumawork.domain.requests.defaultClosedRequestsPeriod
 import ru.lumastack.lumawork.domain.requests.isClosedReturnEquipment
 import ru.lumastack.lumawork.domain.requests.normalizedClosedAddress
 import ru.lumastack.lumawork.domain.requests.queryClosedRequests
+import ru.lumastack.lumawork.domain.simpleone.formatSlaStatus
 import ru.lumastack.lumawork.domain.simpleone.SimpleOneRequest
 import ru.lumastack.lumawork.ui.adaptive.AppWidthClass
 import ru.lumastack.lumawork.ui.theme.AppTextField
@@ -247,14 +255,17 @@ internal fun RequestStatusCard(
     modifier: Modifier = Modifier,
     border: BorderStroke? = null,
     compactStatus: Boolean = false,
+    slaRemaining: Duration? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val shape = RoundedCornerShape(28.dp)
+    val cardFill = AppSurfaces.card.copy(alpha = 1f)
     val colors = CardDefaults.cardColors(containerColor = requestStatusColor(status, closed),
         contentColor = MaterialTheme.colorScheme.onSurface)
     val cardContent: @Composable ColumnScope.() -> Unit = {
-        Surface(shape = shape, color = AppSurfaces.card.copy(alpha = 1f), border = BorderStroke(1.dp, AppSurfaces.border)) {
-            Column(Modifier.fillMaxWidth().padding(if (compact) 12.dp else 16.dp),
+        Surface(shape = shape, color = cardFill, border = BorderStroke(1.dp, AppSurfaces.border)) {
+            Column(Modifier.fillMaxWidth().padding(top = if (slaRemaining != null) 12.dp else 0.dp)
+                .padding(if (compact) 12.dp else 16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
         }
         Text(status, Modifier.fillMaxWidth().heightIn(min = if (compactStatus) 22.dp else 24.dp)
@@ -262,11 +273,38 @@ internal fun RequestStatusCard(
             textAlign = TextAlign.Center, color = requestStatusTextColor(status),
             style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
     }
-    if (onClick == null) {
-        AppCard(modifier = modifier.fillMaxWidth(), shape = shape, border = border, colors = colors, content = cardContent)
-    } else {
-        AppCard(onClick = onClick, modifier = modifier.fillMaxWidth(), shape = shape, border = border, colors = colors, content = cardContent)
+    Column(modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+        if (slaRemaining != null) RequestSlaBadge(slaRemaining, cardFill)
+        if (onClick == null) {
+            AppCard(modifier = Modifier.fillMaxWidth(), shape = shape, border = border, colors = colors, content = cardContent)
+        } else {
+            AppCard(onClick = onClick, modifier = Modifier.fillMaxWidth(), shape = shape, border = border, colors = colors, content = cardContent)
+        }
     }
+}
+
+@Composable
+private fun RequestSlaBadge(remaining: Duration, cardFill: Color) {
+    val tint = if (remaining.isNegative) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+    val shape = RoundedCornerShape(50)
+    Text(
+        text = formatSlaStatus(remaining),
+        modifier = Modifier.zIndex(1f)
+            .padding(horizontal = 16.dp)
+            .layout { measurable, constraints ->
+                val badge = measurable.measure(constraints)
+                // Reserve half the measured height above the card and draw the other half over it.
+                layout(badge.width, (badge.height + 1) / 2) { badge.placeRelative(0, 0) }
+            }
+            .background(tint.copy(alpha = .10f).compositeOver(cardFill), shape)
+            .border(1.dp, tint.copy(alpha = .30f), shape)
+            .padding(horizontal = 14.dp, vertical = 6.dp),
+        color = tint,
+        style = MaterialTheme.typography.labelSmall,
+        fontWeight = FontWeight.Bold,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
 }
 
 @Composable

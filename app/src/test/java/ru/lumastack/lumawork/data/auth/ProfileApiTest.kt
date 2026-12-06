@@ -10,10 +10,31 @@ import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.Buffer
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Test
 import ru.lumastack.lumawork.domain.model.UserProfile
 
 class ProfileApiTest {
+    @Test
+    fun `profile save sends only changed route mileage fields and can turn estimation off`() = runBlocking {
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val payload = Json.parseToJsonElement(Buffer().also { request.body!!.writeTo(it) }.readUtf8()).jsonObject
+            assertFalse(payload.containsKey("routeWarehouseHomeRoundTripKm"))
+            assertFalse(payload.containsKey("routeWarehouseToHomeKm"))
+            assertEquals("", payload["routeHomeToWarehouseKm"]?.jsonPrimitive?.content)
+            assertEquals("false", payload["routeEstimateNonWorkingMileage"]?.jsonPrimitive?.content)
+            assertFalse(payload.getValue("routeEstimateNonWorkingMileage").jsonPrimitive.isString)
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body("""{"user":{"id":"1","email":"user@example.test","role":"user"}}""".toResponseBody()).build()
+        }.build()
+        val profile = UserProfile(routeWarehouseHomeRoundTripKm = "4", routeHomeToWarehouseKm = "2",
+            routeWarehouseToHomeKm = "3", routeEstimateNonWorkingMileage = true)
+        val changes = RouteMileageUpdate(homeToWarehouseKm = "", estimateNonWorkingMileage = false)
+
+        assertEquals("1", OkHttpAuthApi("https://api.test", client).updateProfile("token", changes.applyTo(profile)).id)
+    }
+
     @Test
     fun `route sync sends separate SimpleOne auth and reads persisted profile`() = runBlocking {
         val client = OkHttpClient.Builder().addInterceptor { chain ->

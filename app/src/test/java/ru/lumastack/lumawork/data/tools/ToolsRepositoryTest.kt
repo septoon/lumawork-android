@@ -2,6 +2,9 @@ package ru.lumastack.lumawork.data.tools
 
 import java.io.ByteArrayInputStream
 import java.io.IOException
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -125,6 +128,79 @@ class ToolsRepositoryTest {
         assertEquals(2,events.size)
         assertEquals(setOf(ToolsEventKind.InstallationWritten,ToolsEventKind.InstallationConfirmed),events.map { it.kind }.toSet())
         assertTrue(repository().refresh("other").snapshot.history.isEmpty())
+    }
+
+    @Test fun `legacy write and boot confirmation appear under one firmware operation`() = runBlocking {
+        store.values["owner"] = ToolsSnapshot(history = listOf(
+            ToolsEvent("p8:boot", 300, ToolsEventKind.InstallationConfirmed,
+                "UniTodi P8 · инженер подтвердил самостоятельную загрузку терминала."),
+            ToolsEvent("usb", 250, ToolsEventKind.Diagnostic,
+                "UniTodi P8 · Preloader · Inspected. USB доступен."),
+            ToolsEvent("p8", 200, ToolsEventKind.InstallationWritten,
+                "UniTodi P8 · Firmware Upgrade · WriteComplete. Запись завершена.\n" +
+                    "Предыдущий сбой GET_LINE_CODING; файл /data/user/0/app/no_backup/id\n" +
+                    "fingerprint: private-emmc-id\nПодтверждённые этапы: boot-header"),
+            ToolsEvent("pax", 100, ToolsEventKind.Interrupted, "PAX S210 · OS + APP · Ожидание S210. Связь прервана."),
+            ToolsEvent("d270", 90, ToolsEventKind.Interrupted, "PAX D270 · Передача Nuxiums. Связь прервана."),
+        ))
+        val snapshot = repository().refresh("owner").snapshot
+        val entries = snapshot.firmwareHistory()
+        assertEquals(listOf("UniTodi P8", "PAX S210", "PAX D270"), entries.map { it.model })
+        assertEquals(200L, entries.first().resultTime)
+        assertEquals(300L, entries.first().bootConfirmation?.time)
+        assertNull(entries.first().startedAt)
+        assertEquals(listOf("usb"), snapshot.nonFirmwareHistory().map { it.id })
+        val text = entries.first().shareText { it.toString() }
+        assertTrue(text.contains("GET_LINE_CODING"))
+        assertTrue(text.contains("boot-header"))
+        assertFalse(text.contains("private-emmc-id"))
+        assertFalse(text.contains("/data/user"))
+    }
+
+    @Test fun `deleted firmware and later boot confirmation cannot return after repository recreation`() = runBlocking {
+        val written = MtkInstallState(owner = "owner", operationId = "p8", phase = MtkInstallPhase.WriteComplete,
+            detail = MTK_WRITE_SUCCESS, updatedAt = 200)
+        val other = PaxInstallState(owner = "owner", operationId = "pax", phase = PaxInstallPhase.Complete,
+            model = PaxModel.S210, startedAt = 110, updatedAt = 180)
+        repository().recordMtkInspection("owner", written.copy(bootConfirmedAt = 250))
+        repository().recordInstallation("owner", other)
+        repository().record("owner", ToolsEventKind.UsbAttached, "Подключён USB")
+        repository().deleteFirmwareHistory("owner", "p8")
+        repository().recordMtkInspection("owner", written.copy(bootConfirmedAt = 300))
+        val snapshot = repository().refresh("owner").snapshot
+        assertEquals(listOf("pax"), snapshot.firmwareHistory().map { it.id })
+        assertEquals(listOf(ToolsEventKind.UsbAttached), snapshot.nonFirmwareHistory().map { it.kind })
+    }
+
+    @Test fun `history groups by local start day with result day fallback for legacy logs`() {
+        fun millis(value: String) = Instant.parse(value).toEpochMilli()
+        val beforeMidnight = ToolsEvent("started", millis("2026-11-17T21:04:00Z"), ToolsEventKind.InstallationWritten,
+            "Операция завершена", firmware = FirmwareHistoryInfo("UniTodi P8", "Firmware Upgrade", millis("2026-11-17T20:58:00Z")))
+        val legacy = ToolsEvent("legacy", millis("2026-11-17T21:03:00Z"), ToolsEventKind.InstallationWritten,
+            "UniTodi P8 · Firmware Upgrade · WriteComplete")
+        val groups = ToolsSnapshot(history = listOf(beforeMidnight, legacy)).firmwareHistory()
+            .groupHistoryByDay(ZoneId.of("Europe/Moscow")) { it.historyTime }
+        assertEquals(listOf(LocalDate.of(2026, 11, 18), LocalDate.of(2026, 11, 17)), groups.keys.toList())
+        assertEquals(listOf("legacy", "started"), groups.values.flatten().map { it.id })
+    }
+
+    @Test fun `shared log uses recorded operation start and excludes local references and failure details`() = runBlocking {
+        val installation = PaxInstallState(owner = "owner", operationId = "private-operation-id",
+            model = PaxModel.D230, phase = PaxInstallPhase.Failed, deviceFingerprint = "private-device-id",
+            detail = "Private raw diagnostic reply", startedAt = 100, updatedAt = 300,
+            firmwareLog = listOf(FirmwareLogEntry(100, "Подготовка операции"), FirmwareLogEntry(200, "Передача ОС")))
+        repository().recordInstallation("owner", installation)
+        repository().bindRequest("owner", installation.operationId, ToolRequestRef("private-request-id", "INC123"))
+        val entry = repository().refresh("owner").snapshot.firmwareHistory().single()
+        assertEquals(100L, entry.startedAt)
+        assertEquals(300L, entry.resultTime)
+        val text = entry.shareText { it.toString() }
+        assertTrue(text.contains("PAX D230"))
+        assertTrue(text.contains("Начало операции: 100"))
+        assertTrue(text.indexOf("Подготовка операции") in 0 until text.indexOf("Передача ОС"))
+        for (privateValue in listOf("private-operation-id", "private-device-id", "private-request-id", "INC123", "Private raw diagnostic reply")) {
+            assertFalse(text.contains(privateValue))
+        }
     }
     @Test fun `history binding preserves real SimpleOne identifiers locally`() = runBlocking {
         repository().select("owner", "ftp-id")

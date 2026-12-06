@@ -71,7 +71,7 @@ private fun RequestsRouteContent(session: AppSession, repository: SimpleOneRepos
             comments.commentFor(resolved)?.let { comment ->
                 ClientPersonalCommentBlock(comment, onEdit = if (comments.canEdit(resolved)) ({ comments.openEditor(resolved) }) else null)
             } ?: run {
-                if (comments.canEdit(resolved)) TextButton(onClick = { comments.openEditor(resolved) }) { Text("Добавить личный комментарий") }
+                if (comments.canEdit(resolved)) AddPersonalCommentButton(onClick = { comments.openEditor(resolved) })
             }
         },
         onOpenTerminal = { terminal = it },

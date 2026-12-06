@@ -27,7 +27,7 @@ import ru.lumastack.lumawork.data.tools.*
 @Composable
 internal fun MtkFirmwarePanel(state: MtkFirmwareUiState, tools: ToolsUiState, onArchive: () -> Unit,
     onFtp: () -> Unit, onInspect: () -> Unit, onInspectAgent: () -> Unit, onCancel: () -> Unit, onCancelDownload: () -> Unit,
-    onDownload: () -> Unit, onEmergency: () -> Unit, onBootConfirmed: () -> Unit,
+    onDownload: () -> Unit, onRecover: () -> Unit, onEmergency: () -> Unit, onBootConfirmed: () -> Unit,
     onReset: () -> Unit,
 ) {
     val colors = ToolsColors.current
@@ -35,6 +35,7 @@ internal fun MtkFirmwarePanel(state: MtkFirmwareUiState, tools: ToolsUiState, on
     val waiting = operation.active && !state.serviceRunning && !state.loading
     val editable = !tools.firmwareResetting && !state.loading && !operation.active && !tools.globalInstallBusy && tools.mtkDownload == null
     var confirmDownload by remember { mutableStateOf(false) }
+    var confirmRecovery by remember { mutableStateOf(false) }
     var confirmEmergency by remember { mutableStateOf(false) }
     var diagnostics by remember { mutableStateOf(false) }
     var composition by remember(state.firmware?.sha256) { mutableStateOf(false) }
@@ -152,6 +153,13 @@ internal fun MtkFirmwarePanel(state: MtkFirmwareUiState, tools: ToolsUiState, on
             }
             if (!operation.active) ToolsActionButton("Download", { confirmDownload = true }, Modifier.fillMaxWidth(),
                 enabled = state.canStartDownload && editable, icon = Icons.Outlined.PlayArrow, primary = true)
+            if (state.canStartRecovery) ToolsActionButton("Восстановить прошивку", { confirmRecovery = true }, Modifier.fillMaxWidth(),
+                enabled = editable, icon = Icons.Outlined.Refresh, accent = colors.violet)
+            else if (operation.phase == MtkInstallPhase.RecoveryRequired) {
+                Text(if (operation.recoveryCheckpoints.isEmpty()) "Для восстановления с Android нужна сохранённая проверка этого P8."
+                    else "Выберите тот же комплект, с которым начиналась прерванная прошивка.",
+                    style = MaterialTheme.typography.bodySmall, color = colors.muted)
+            }
             if (operation.phase == MtkInstallPhase.WriteComplete) {
                 if (operation.bootConfirmedAt == null) ToolsActionButton("Терминал загрузился", onBootConfirmed, Modifier.fillMaxWidth(),
                     icon = Icons.Outlined.CheckCircle, accent = colors.blue)
@@ -164,8 +172,12 @@ internal fun MtkFirmwarePanel(state: MtkFirmwareUiState, tools: ToolsUiState, on
         text = { Text("Дождитесь приглашения подключить выключенный терминал.") },
         confirmButton = { TextButton(onClick = { confirmDownload = false; onDownload() }) { Text("Начать Download") } },
         dismissButton = { TextButton(onClick = { confirmDownload = false }) { Text("Отмена") } })
+    if (confirmRecovery) AlertDialog(onDismissRequest = { confirmRecovery = false }, title = { Text("Восстановление UniTodi P8") },
+        text = { Text("Подключите тот же выключенный P8 после приглашения. После сверки терминала приложение заново отформатирует разделы прошивки, включая пользовательские данные, и запишет комплект целиком.") },
+        confirmButton = { TextButton(onClick = { confirmRecovery = false; onRecover() }) { Text("Восстановить") } },
+        dismissButton = { TextButton(onClick = { confirmRecovery = false }) { Text("Отмена") } })
     if (confirmEmergency) AlertDialog(onDismissRequest = { confirmEmergency = false }, title = { Text("Прервать запись?") },
-        text = { Text("Терминал может перестать загружаться. Потребуется восстановление через Agenew.") },
+        text = { Text("Терминал может перестать загружаться. Может потребоваться восстановление прошивки.") },
         confirmButton = { TextButton(onClick = { confirmEmergency = false; onEmergency() }) { Text("Прервать", color = MaterialTheme.colorScheme.error) } },
         dismissButton = { TextButton(onClick = { confirmEmergency = false }) { Text("Продолжить запись") } })
 }
@@ -221,13 +233,11 @@ private fun MtkFirmwareProgress(operation: MtkInstallState) {
                 style = MaterialTheme.typography.labelMedium, color = colors.muted)
         }
         val hint = when (operation.phase) {
-            MtkInstallPhase.WaitingForUsb -> "Подключите выключенный P8 по USB."
-            MtkInstallPhase.Permission -> "Подтвердите разрешение на планшете."
+            MtkInstallPhase.WaitingForUsb, MtkInstallPhase.Permission -> operation.detail
             MtkInstallPhase.PreparingStorage, MtkInstallPhase.CheckingLayout,
             MtkInstallPhase.WritingPartition, MtkInstallPhase.Finalizing -> "Не отключайте USB и питание."
             MtkInstallPhase.WriteComplete -> MTK_WRITE_SUCCESS
-            MtkInstallPhase.RecoveryRequired -> "Восстановите терминал через Agenew."
-            MtkInstallPhase.Failed, MtkInstallPhase.Interrupted -> "Отключите USB и перезапустите терминал."
+            MtkInstallPhase.RecoveryRequired, MtkInstallPhase.Failed, MtkInstallPhase.Interrupted -> operation.detail
             else -> null
         }
         hint?.let { FirmwareSummaryRow(if (failed) Icons.Outlined.Warning else Icons.Outlined.Info, it, accent = accent) }

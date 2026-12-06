@@ -191,7 +191,7 @@ internal class SimpleOneExportClient(
         method: String = "GET",
         authKey: String,
         body: JsonObject? = null,
-    ): JsonObject {
+    ): JsonObject = withContext(Dispatchers.IO) {
         val builder = Request.Builder()
             .url(url)
             .header("Accept", "application/json, text/plain, */*")
@@ -213,7 +213,7 @@ internal class SimpleOneExportClient(
         } catch (error: IOException) {
             throw SimpleOneFailure.Network(error)
         }
-        return response.use { httpResponse ->
+        response.use { httpResponse ->
             val raw = httpResponse.body.string()
             if (httpResponse.code == 401 || httpResponse.code == 403) throw SimpleOneFailure.Unauthorized
             if (!httpResponse.isSuccessful) {

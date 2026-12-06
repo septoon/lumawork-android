@@ -36,6 +36,7 @@ import ru.lumastack.lumawork.domain.route.RouteStop
 import ru.lumastack.lumawork.domain.route.defaultRouteDay
 import ru.lumastack.lumawork.domain.route.hasWorkData
 import ru.lumastack.lumawork.domain.route.importActiveRequests
+import ru.lumastack.lumawork.domain.route.withEndpointKinds
 import ru.lumastack.lumawork.domain.simpleone.SimpleOneRequest
 
 data class RouteUiState(
@@ -96,16 +97,26 @@ class RouteViewModel(
             return
         }
         edit { record ->
+            fun availableKind(kind: RouteEndpointKind?): RouteEndpointKind? =
+                if (kind == RouteEndpointKind.Home && updated.homeAddress.isBlank()) RouteEndpointKind.Warehouse else kind
+            val startKind = availableKind(record.startEndpointKind)
+            val finishKind = availableKind(record.finishEndpointKind)
             val stops = record.stops.mapIndexed { index, stop ->
                 if (index != 0 && index != record.stops.lastIndex) return@mapIndexed stop
-                val address = when {
+                val kind = if (index == 0) startKind else finishKind
+                val address = kind?.let(updated::address) ?: when {
                     previous.homeAddress.isNotBlank() && stop.address.trim().equals(previous.homeAddress.trim(), true) -> updated.homeAddress.ifBlank { updated.startAddress }
                     stop.address.isBlank() || stop.address.trim().equals(previous.startAddress.trim(), true) -> updated.startAddress
                     else -> stop.address
                 }
                 stop.copy(address = address)
             }
-            record.copy(stops = stops, distanceKm = record.distanceKm.takeIf { stops == record.stops })
+            record.copy(
+                stops = stops,
+                distanceKm = record.distanceKm.takeIf { stops == record.stops },
+                startEndpointKind = startKind,
+                finishEndpointKind = finishKind,
+            )
         }
         mutableState.update { it.copy(settings = updated) }
     }
@@ -246,7 +257,13 @@ class RouteViewModel(
             val stops = record.stops.toMutableList()
             val changed = stops[index].address.trim() != address.trim()
             stops[index] = stops[index].copy(address = address)
-            record.copy(stops = stops, distanceKm = record.distanceKm.takeUnless { changed }, hasManualEndpointSelection = true)
+            record.copy(
+                stops = stops,
+                distanceKm = record.distanceKm.takeUnless { changed },
+                hasManualEndpointSelection = true,
+                startEndpointKind = if (role == RouteEndpointRole.Start) kind else record.startEndpointKind,
+                finishEndpointKind = if (role == RouteEndpointRole.Finish) kind else record.finishEndpointKind,
+            )
         }
     }
 
@@ -266,10 +283,11 @@ class RouteViewModel(
             return
         }
         // Block another tap synchronously, before starting the network coroutine.
+        val report = submitted.withEndpointKinds(settings)
         mutableState.update { it.copy(isSending = true, errorMessage = null, notice = null) }
         viewModelScope.launch {
             try {
-                val sent = repository.send(session, submitted)
+                val sent = repository.send(session, report)
                 excludedDates = excludedDates.restoringRoute(submitted.date, submitted.workType)
                 persistMutex.withLock {
                     // A send must not erase newer edits, even after the selected date changes.
@@ -286,8 +304,9 @@ class RouteViewModel(
                 val message = if (error is RouteFailure && error.isRetryable) {
                     persistMutex.withLock {
                         if (repository.readLocal(session, submitted.date, settings, submitted.workType) == submitted) {
-                            repository.saveLocal(session, submitted.copy(queuedForSend = true))
-                            mutableState.update { it.copy(record = if (it.record == submitted) submitted.copy(queuedForSend = true) else it.record) }
+                            val queued = report.copy(queuedForSend = true)
+                            repository.saveLocal(session, queued)
+                            mutableState.update { it.copy(record = if (it.record == submitted) queued else it.record) }
                         }
                     }
                     "Маршрут сохранён в очередь. Повторим отправку при обновлении или следующем входе с сетью."
@@ -363,7 +382,7 @@ class RouteViewModel(
                     val current = persistMutex.withLock { repository.readLocal(session, queued.date, settings, queued.workType) }
                     if (current == null || !current.queuedForSend || reportValidationError(current) != null) continue
                     mutableState.update { it.copy(isSending = true) }
-                    val sent = repository.send(session, current)
+                    val sent = repository.send(session, current.withEndpointKinds(settings))
                     persistMutex.withLock {
                         if (repository.readLocal(session, current.date, settings, current.workType) == current) {
                             repository.saveLocal(session, sent)

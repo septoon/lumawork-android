@@ -25,6 +25,7 @@ fun String.isPaxArchiveName(): Boolean = endsWith(".zip", true) || endsWith(".ra
 @Serializable data class ToolsEvent(
     val id: String, val time: Long, val kind: ToolsEventKind, val detail: String,
     val fileId: String? = null, val deviceKey: String? = null, val request: ToolRequestRef? = null,
+    val firmware: FirmwareHistoryInfo? = null,
 )
 @Serializable enum class UpdatePhase(val title: String) {
     Idle("Операция не выполняется"), Selected("Файл выбран"), Checking("Проверка файла"),
@@ -76,6 +77,7 @@ fun String.isPaxArchiveName(): Boolean = endsWith(".zip", true) || endsWith(".ra
 @Serializable data class ToolsSnapshot(
     val selection: SelectedFirmware? = null, val history: List<ToolsEvent> = emptyList(),
     val operation: UpdateOperation = UpdateOperation(),
+    val deletedFirmwareOperations: Set<String> = emptySet(),
 )
 
 enum class UsbInterfaceKind(val title: String) {

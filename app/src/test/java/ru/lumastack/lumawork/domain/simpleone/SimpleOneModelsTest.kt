@@ -13,6 +13,13 @@ class SimpleOneModelsTest {
         assertEquals("Осталось 1 мин.", request.slaStatusText(now))
         assertEquals("Просрочено на 2 ч. 15 мин.", request.copy(deadline = "16.10.2026 09:45:00").slaStatusText(now))
         assertEquals("Осталось 2 дн. 3 ч.", request.copy(deadline = "18.10.2026 15:00:00").slaStatusText(now))
+        assertEquals("Осталось 4 дн. 20 ч.", request.copy(deadline = "21.10.2026 08:30:00").slaStatusText(now))
+        assertEquals("Осталось 23 ч. 59 мин.", request.copy(deadline = "17.10.2026 11:59:59").slaStatusText(now))
+        assertEquals("Осталось 24 ч. 0 мин.", request.copy(deadline = "17.10.2026 12:00:00").slaStatusText(now))
+        assertEquals("Осталось 1 дн. 0 ч.", request.copy(deadline = "17.10.2026 12:00:01").slaStatusText(now))
+        assertEquals("Просрочено на 24 ч. 0 мин.", request.copy(deadline = "15.10.2026 12:00:00").slaStatusText(now))
+        assertEquals("Просрочено на 1 дн. 0 ч.", request.copy(deadline = "15.10.2026 11:59:59").slaStatusText(now))
+        assertEquals(null, request.copy(deadline = "").slaStatusText(now))
     }
     @Test
     fun `API UTC and localized XLSX deadlines represent the same local time`() {

@@ -60,11 +60,11 @@ fun AnalyticsRoute(repository: LeaderboardRepository, publication: WorkStatistic
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val snackbar = remember { SnackbarHostState() }
     val notice by publication?.notice?.collectAsStateWithLifecycle() ?: remember { mutableStateOf(null) }
+    val publicationRevision by publication?.publicationRevision?.collectAsStateWithLifecycle() ?: remember { mutableLongStateOf(0L) }
     LaunchedEffect(notice) { notice?.let { snackbar.showSnackbar(it) } }
     LaunchedEffect(enabled) { if (!enabled) { selectedRanking = false; cityMenu = false } }
-    LaunchedEffect(enabled, selectedRanking, state.isAuthorized) {
-        if (enabled && selectedRanking && state.isAuthorized &&
-            (ranking.response == null || ranking.response!!.periodKey != ranking.filter.period.key())) repository.refresh()
+    LaunchedEffect(enabled, selectedRanking, state.isAuthorized, publicationRevision) {
+        if (enabled && selectedRanking && state.isAuthorized) repository.refresh()
     }
     LaunchedEffect(repository, lifecycle, selectedRanking) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {

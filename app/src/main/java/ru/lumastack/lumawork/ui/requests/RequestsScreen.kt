@@ -60,8 +60,6 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import java.time.format.DateTimeFormatter
-import java.util.Locale
 import ru.lumastack.lumawork.R
 import ru.lumastack.lumawork.domain.simpleone.ActiveRequestsSortOrder
 import ru.lumastack.lumawork.domain.simpleone.ActiveRequestsStatusFilter
@@ -444,7 +442,8 @@ private fun RequestCard(request: SimpleOneRequest, selected: Boolean, onClick: (
     val data = remember(request) { ru.lumastack.lumawork.domain.requests.RequestDetailsData(request) }
     val type = ru.lumastack.lumawork.domain.requests.closedRequestTypeTitle(data.type)
     RequestStatusCard(request.displayState, closed = false, onClick = onClick, compact = compact,
-        border = if (selected) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null) {
+        border = if (selected) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
+        slaRemaining = data.slaRemaining()) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Column(Modifier.weight(1f)) {
                 Text(data.number, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
@@ -455,10 +454,6 @@ private fun RequestCard(request: SimpleOneRequest, selected: Boolean, onClick: (
                     color = androidx.compose.ui.graphics.Color.White, style = MaterialTheme.typography.labelSmall)
             }
         }
-        request.registeredDateTime()?.let { RequestCardInfo("Зарегистрирована", it.format(DEADLINE_FORMATTER)) }
-        request.deadlineDateTime()?.let { RequestCardInfo("Предельный срок", it.format(DEADLINE_FORMATTER)) }
-        request.slaStatusText()?.let { Text(it, color = if (request.isOverdue()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-            style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold) }
         if (request.contactPhone.isNotBlank()) RequestCardInfo("Телефон", request.contactPhone)
         RequestCardInfo("Заказчик", data.legalName.ifBlank { "Информация отсутствует" })
         Column {
@@ -509,6 +504,3 @@ fun SimpleOneRequestDetailContent(
     }
     map?.let { ru.lumastack.lumawork.ui.home.HomeRouteBrowser(it) { map = null } }
 }
-
-private val RUSSIAN_LOCALE = Locale.forLanguageTag("ru")
-private val DEADLINE_FORMATTER = DateTimeFormatter.ofPattern("d MMM, HH:mm", RUSSIAN_LOCALE)

@@ -24,6 +24,9 @@ val fuelArchiveOwnerEmail = providers.gradleProperty("FUEL_ARCHIVE_OWNER_EMAIL")
     ?: localProperties.getProperty("FUEL_ARCHIVE_OWNER_EMAIL")
     ?: xcconfigValue("FUEL_ARCHIVE_OWNER_EMAIL")
     ?: ""
+val speedTestUrl = providers.gradleProperty("LUMAWORK_SPEED_TEST_URL")
+    .orElse(providers.environmentVariable("LUMAWORK_SPEED_TEST_URL")).orNull
+    ?: localProperties.getProperty("LUMAWORK_SPEED_TEST_URL")
 val requestsConfigKeys = listOf(
     "DION_CHAT_URL",
     "TELEGRAM_APP_URL",
@@ -63,6 +66,7 @@ android {
         buildConfigField("String", "FUEL_ARCHIVE_OWNER_EMAIL", buildConfigString(fuelArchiveOwnerEmail))
         buildConfigField("String", "API_ORIGIN", "\"https://api.work.lumastack.ru\"")
         buildConfigField("String", "SIMPLEONE_API_ORIGIN", "\"https://sd.servionica.ru/v1\"")
+        buildConfigField("String", "LUMAWORK_SPEED_TEST_URL", buildConfigString(speedTestUrl.orEmpty()))
         requestsConfigKeys.forEach { key ->
             val value = providers.gradleProperty(key).orNull
                 ?: localProperties.getProperty(key)
@@ -85,6 +89,10 @@ android {
 
     buildTypes {
         release {
+            buildConfigField(
+                "String", "LUMAWORK_SPEED_TEST_URL",
+                buildConfigString(speedTestUrl ?: "https://app.lumastack.ru/network-speed"),
+            )
             if (hasReleaseSigning) {
                 signingConfig = signingConfigs.getByName("release")
             }

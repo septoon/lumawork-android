@@ -129,16 +129,21 @@ data class SimpleOneRequest(
 
     fun slaStatusText(now: LocalDateTime = LocalDateTime.now()): String? {
         val deadline = deadlineDateTime() ?: return null
-        val interval = Duration.between(now, deadline)
-        val prefix = if (interval.isNegative) "Просрочено на" else "Осталось"
-        val seconds = interval.abs().seconds
-        val hours = seconds / 3600
-        val minutes = seconds % 3600 / 60
-        return when {
-            hours >= 24 -> "$prefix ${hours / 24} дн. ${hours % 24} ч."
-            hours > 0 -> "$prefix $hours ч. $minutes мин."
-            else -> "$prefix ${minutes.coerceAtLeast(1)} мин."
-        }
+        return formatSlaStatus(Duration.between(now, deadline))
+    }
+}
+
+private val SLA_DAY = Duration.ofDays(1)
+
+internal fun formatSlaStatus(remaining: Duration): String {
+    val prefix = if (remaining.isNegative) "Просрочено на" else "Осталось"
+    val absolute = remaining.abs()
+    val hours = absolute.toHours()
+    val minutes = absolute.toMinutes() % 60
+    return when {
+        absolute > SLA_DAY -> "$prefix ${hours / 24} дн. ${hours % 24} ч."
+        hours > 0 -> "$prefix $hours ч. $minutes мин."
+        else -> "$prefix ${minutes.coerceAtLeast(1)} мин."
     }
 }
 

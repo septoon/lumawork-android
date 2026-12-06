@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -111,6 +112,7 @@ import ru.lumastack.lumawork.ui.fuel.FuelRoute
 import ru.lumastack.lumawork.ui.assistant.AssistantWorkspaceRoute
 import ru.lumastack.lumawork.ui.ftp.FtpRoute
 import ru.lumastack.lumawork.ui.tools.ToolsRoute
+import ru.lumastack.lumawork.ui.network.NetworkRoute
 import ru.lumastack.lumawork.ui.salary.SalaryRoute
 import ru.lumastack.lumawork.ui.feedback.FeedbackRoute
 import ru.lumastack.lumawork.ui.analytics.AnalyticsRoute
@@ -131,6 +133,7 @@ enum class AppDestination(
     Wiki("Помощник", "Помощник и база знаний", "П"),
     Ftp("FTP", "Файлы Сервионики", "F"),
     Tools("Инструменты", "USB-диагностика терминалов", "И"),
+    Network("Сеть", "Подключение и сетевые инструменты", "С"),
     Salary("Зарплата", "Выплаты и документы", "₽"),
     Requests("Заявки", "SimpleOne и архив", "З"),
     Coordination("Координация", "Инженеры и активные заявки", "К"),
@@ -527,8 +530,12 @@ private fun AppTopBar(
             }
         },
         actions = {
-            // Equal side slots keep the title at the screen centre even without a trailing action.
-            Row(Modifier.width(48.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+            val actionSlot = if (destination == AppDestination.Wiki) Modifier.widthIn(min = 48.dp) else Modifier.width(48.dp)
+            Row(
+                actionSlot,
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 when {
                     destination == AppDestination.Employees && requestsState.isAuthorized && !workScheduleOpen ->
                         IconButton(onClick = onOpenWorkSchedule) { Icon(painterResource(R.drawable.ic_nav_schedule), "График работы") }
@@ -619,6 +626,7 @@ private fun DestinationMark(destination: AppDestination) {
         AppDestination.Wiki -> R.drawable.ic_nav_menu_book
         AppDestination.Ftp -> R.drawable.ic_nav_folder_open
         AppDestination.Tools -> R.drawable.ic_nav_tools
+        AppDestination.Network -> R.drawable.ic_nav_network
         AppDestination.Salary -> R.drawable.ic_nav_account_balance_wallet
         AppDestination.Requests -> R.drawable.ic_nav_assignment
         AppDestination.Coordination -> R.drawable.ic_nav_assignment_ind
@@ -754,10 +762,13 @@ private fun DestinationContent(
                 owner = session.user.id,
                 token = session.token,
                 repository = ftpRepository,
-                requests = simpleOneState,
                 widthClass = contentWidthClass,
                 onFtp = { onSelect(AppDestination.Ftp) },
                 onWiki = { onAssistantSection("wiki"); onSelect(AppDestination.Wiki) },
+            )
+            AppDestination.Network -> NetworkRoute(
+                widthClass = contentWidthClass,
+                sessionToken = session.token.takeUnless { isOffline },
             )
             AppDestination.Ftp -> SimpleOneProtectedContent(simpleOneState, ftpRepository.access.isAuthorized(session.user.id)) { FtpRoute(
                 session = session,

@@ -19,6 +19,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -36,6 +37,8 @@ private val mtkPreparationMutex = Mutex()
 data class MtkFirmwareUiState(val installation: MtkInstallState = MtkInstallState(), val firmware: MtkFirmwarePackage? = null,
     val agentVerified: Boolean = false, val loading: Boolean = true, val error: String? = null,val serviceRunning: Boolean=false) {
     val canStartDownload: Boolean get() = !loading && !serviceRunning && agentVerified && firmware!=null && installation.canWrite
+    val canStartRecovery: Boolean get() = !loading && !serviceRunning && !installation.active && agentVerified &&
+        firmware?.let { pkg -> installation.packageHash == pkg.sha256 && installation.recoveryCheckpoints.any { it.packageHash == pkg.sha256 } } == true
 }
 
 /** Visible-screen preparation/permission and diagnostics; long Firmware Upgrade transfers to the foreground service. */
@@ -153,19 +156,31 @@ class MtkFirmwareController(context: Context, private val owner: String, private
     fun inspect() = startInspection(loadAgent = false)
     fun inspectAgent() = startInspection(loadAgent = true)
     fun download() = startInspection(loadAgent=true,upgrade=true)
-    private fun startInspection(loadAgent: Boolean,upgrade: Boolean=false) {
+    fun recoverFirmware() = startInspection(loadAgent = true, upgrade = true, recovery = true)
+
+    private fun startInspection(loadAgent: Boolean, upgrade: Boolean = false, recovery: Boolean = false) {
         if (resetting || !visible || state.value.loading || job?.isActive == true) return
-        if(upgrade && (state.value.firmware==null || !state.value.installation.canWrite)) return
+        if (upgrade && !(if (recovery) state.value.canStartRecovery else state.value.canStartDownload)) return
         if (loadAgent && !state.value.agentVerified) { mutable.update { it.copy(error = "Встроенный Download Agent не подготовлен. Откройте вкладку P8 заново.") }; return }
         val operation = UUID.randomUUID().toString()
         if (!terminalOperationGate.tryAcquire(operation)) { mutable.update { it.copy(error = "USB занят другой операцией.") }; return }
+        val waitingMessage = when {
+            recovery -> "Подключите выключенный P8, на котором была прервана прошивка."
+            upgrade -> "Подключите выключенный P8 по USB для прошивки."
+            loadAgent -> "Подключите выключенный терминал по USB. Агент будет запущен только в RAM, без записи eMMC."
+            else -> "Подключите выключенный терминал по USB. Проверка без записи eMMC."
+        }
+        val bootRomMessage = "MediaTek обнаружен в BootROM (0E8D:0003). Для этой процедуры нужен Preloader (0E8D:2000)."
         mutable.update { it.copy(error = null,serviceRunning=false, installation = it.installation.freshOperation(operation,
             if(upgrade) MtkInstallPhase.VerifyingFiles else MtkInstallPhase.WaitingForUsb,upgrade,
-            if(upgrade) "Проверка исходных файлов перед Download. Пока не подключайте терминал."
-                else if (loadAgent) "Подключите выключенный терминал по USB. Агент будет запущен только в RAM, без записи eMMC."
-                else "Подключите выключенный терминал по USB. Проверка без записи eMMC.")) }
+            when {
+                recovery -> "Восстановление P8. Проверка комплекта перед подключением терминала."
+                upgrade -> "Проверка исходных файлов перед Download. Пока не подключайте терминал."
+                else -> waitingMessage
+            }).copy(startedAt = if (upgrade) System.currentTimeMillis() else 0L)) }
         val transferred=AtomicBoolean(false)
         job = scope.launch {
+            var bootRomObserved = false
             try {
                 withContext(Dispatchers.IO) {
                     persist(state.value.installation)
@@ -181,7 +196,7 @@ class MtkFirmwareController(context: Context, private val owner: String, private
                         require(checked.sha256==before.sha256) { "Комплект изменился после подготовки." }
                         mutable.update { it.copy(firmware=checked) }
                         persist(state.value.installation.copy(phase=MtkInstallPhase.WaitingForUsb,fileName=null,bytes=0,totalBytes=0,
-                            detail="Подключите выключенный P8 по USB для прошивки."))
+                            detail=waitingMessage))
                     }
                 }
                 val selection = MtkUsbSelection()
@@ -189,14 +204,17 @@ class MtkFirmwareController(context: Context, private val owner: String, private
                 withTimeout(120_000) {
                     while (true) {
                         ensureActive()
-                        val devices = manager.deviceList.values.filter { isMtkPreloader(it.vendorId, it.productId) }
+                        val attached = manager.deviceList.values
+                        val devices = attached.filter { isMtkPreloader(it.vendorId, it.productId) }
                         val candidates = devices.map { MtkUsbCandidate(it.deviceName, it.deviceId, epoch.get(), manager.hasPermission(it)) }
                         val chosen = selection.select(candidates)
                         if (chosen != null) {
                             val device = devices.single()
                             if (!chosen.permission) {
-                                mutable.update { it.copy(installation = it.installation.copy(phase = MtkInstallPhase.Permission,
-                                    usbPermission = false, detail = "Разрешите USB-доступ. Если терминал исчезнет, переподключите выключенный P8. Для повторного запроса отмените ожидание и начните проверку заново.")) }
+                                if (state.value.installation.phase != MtkInstallPhase.Permission) withContext(Dispatchers.IO) {
+                                    persist(state.value.installation.copy(phase = MtkInstallPhase.Permission, usbPermission = false,
+                                        detail = "Разрешите USB-доступ. Если терминал исчезнет, переподключите выключенный P8."))
+                                }
                                 if (requested.add(chosen.key to chosen.epoch)) {
                                     val pending = PendingIntent.getBroadcast(context, device.deviceId, Intent(permissionAction).setPackage(context.packageName),
                                         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
@@ -206,7 +224,7 @@ class MtkFirmwareController(context: Context, private val owner: String, private
                                 withContext(Dispatchers.IO) {
                                     persist(state.value.installation.copy(phase = MtkInstallPhase.Handshake, usbPermission = true, detail = "Чтение идентификаторов Preloader…"))
                                     if(upgrade) {
-                                        MtkFirmwareService.start(context,state.value.installation,requireNotNull(state.value.firmware),device.deviceName,device.deviceId)
+                                        MtkFirmwareService.start(context,state.value.installation,requireNotNull(state.value.firmware),device.deviceName,device.deviceId,recovery)
                                         transferred.set(true)
                                     } else {
                                     val current = {
@@ -244,10 +262,13 @@ class MtkFirmwareController(context: Context, private val owner: String, private
                                 }
                                 break
                             }
-                        } else mutable.update { it.copy(installation = it.installation.copy(phase = MtkInstallPhase.WaitingForUsb, usbPermission = false,
-                            detail = if(upgrade) "Подключите выключенный P8 по USB для прошивки."
-                                else if (loadAgent) "Подключите выключенный терминал по USB. Агент будет запущен только в RAM, без записи eMMC."
-                                else "Подключите выключенный терминал по USB. Проверка без записи eMMC.")) }
+                        } else {
+                            if (attached.any { isMtkBootRom(it.vendorId, it.productId) }) bootRomObserved = true
+                            val detail = if (bootRomObserved) bootRomMessage else waitingMessage
+                            if (state.value.installation.detail != detail) withContext(Dispatchers.IO) {
+                                persist(state.value.installation.copy(phase = MtkInstallPhase.WaitingForUsb, usbPermission = false, detail = detail))
+                            }
+                        }
                         delay(100)
                     }
                 }
@@ -256,10 +277,14 @@ class MtkFirmwareController(context: Context, private val owner: String, private
                 if(transferred.get()) return@launch
                 if (failure !is CancellationException) android.util.Log.w("MtkFirmware", "$operation: diagnostic exchange failed", failure)
                 withContext(NonCancellable + Dispatchers.IO) {
-                    val interrupted = failure is CancellationException
+                    val interrupted = failure is CancellationException && failure !is TimeoutCancellationException
+                    val message = when {
+                        interrupted -> "Ожидание или диагностика остановлены. eMMC не изменялась."
+                        failure is TimeoutCancellationException -> if (bootRomObserved) bootRomMessage else "Не дождались MediaTek Preloader (0E8D:2000)."
+                        else -> failure.message ?: "Не удалось прочитать Preloader. Переподключите выключенный P8 и повторите проверку."
+                    }
                     val result = state.value.installation.copy(phase = if (interrupted) MtkInstallPhase.Interrupted else MtkInstallPhase.Failed,
-                        usbPermission = false, detail = (if (interrupted) "Ожидание или диагностика остановлены. eMMC не изменялась." else
-                            (failure.message ?: "Не удалось прочитать Preloader. Переподключите выключенный P8 и повторите проверку.")) +
+                        usbPermission = false, detail = message +
                             if (state.value.installation.agentStarted) " Агент мог остаться в RAM. Отсоедините USB и перезапустите терминал." else "")
                     persist(result); onResult(result)
                 }
@@ -317,15 +342,20 @@ class MtkFirmwareController(context: Context, private val owner: String, private
     fun confirmBoot() {
         val before=state.value.installation
         if(before.phase!=MtkInstallPhase.WriteComplete || before.bootConfirmedAt!=null) return
-        scope.launch { try { withContext(Dispatchers.IO) {
-                persist(before.copy(bootConfirmedAt=System.currentTimeMillis()))
-                if(MtkFirmwareRuntime.state.value?.operationId==before.operationId) MtkFirmwareRuntime.mutable.value=state.value.installation
-            };onResult(state.value.installation)
-        } catch(cancelled: CancellationException) { throw cancelled }
-        catch(_: Exception) { mutable.update { it.copy(error="Не удалось сохранить подтверждение загрузки.") } } }
+        scope.launch {
+            try {
+                val updated = withContext(Dispatchers.IO) { store.confirmBoot(before.operationId, System.currentTimeMillis()) }
+                    ?: return@launch
+                mutable.update { if (it.installation.operationId == updated.operationId) it.copy(installation = updated) else it }
+                MtkFirmwareRuntime.mutable.update { if (it?.operationId == updated.operationId) updated else it }
+                onResult(updated)
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { mutable.update { it.copy(error = "Не удалось сохранить подтверждение загрузки.") } }
+        }
     }
     private fun persist(value: MtkInstallState) {
-        val updated = value.copy(updatedAt = System.currentTimeMillis())
+        val time = System.currentTimeMillis()
+        val updated = value.copy(updatedAt = time).logFirmware(time)
         store.write(updated)
         mutable.update { it.copy(installation = updated) }
         android.util.Log.i("MtkFirmware", "${updated.operationId} ${updated.phase}: ${updated.detail}")
