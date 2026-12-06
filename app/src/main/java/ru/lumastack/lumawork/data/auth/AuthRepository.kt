@@ -7,6 +7,7 @@ import ru.lumastack.lumawork.domain.model.AppSession
 import ru.lumastack.lumawork.domain.model.AppUser
 import ru.lumastack.lumawork.domain.model.UserProfile
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -48,10 +49,14 @@ class AuthRepository(
             val freshSession = cached.copy(user = freshUser)
             saveSession(freshSession)
             RestoreResult.Active(freshSession)
+        } catch (error: CancellationException) {
+            throw error
         } catch (_: AuthFailure.AccessRevoked) {
+            if (session?.token != cached.token) return@withLock RestoreResult.SignedOut
             clearSession()
             RestoreResult.AccessRevoked
         } catch (error: AuthFailure.Http) {
+            if (session?.token != cached.token) return@withLock RestoreResult.SignedOut
             if (error.status == 401 || error.status == 403) {
                 clearSession()
                 RestoreResult.SignedOut
@@ -59,7 +64,7 @@ class AuthRepository(
                 RestoreResult.Offline(cached)
             }
         } catch (_: Exception) {
-            RestoreResult.Offline(cached)
+            if (session?.token == cached.token) RestoreResult.Offline(cached) else RestoreResult.SignedOut
         }
     }
 
@@ -86,7 +91,8 @@ class AuthRepository(
         val user = try {
             action(cached.token)
         } catch (error: AuthFailure) {
-            if (error is AuthFailure.AccessRevoked || error is AuthFailure.Http && error.status in listOf(401, 403)) clearSession()
+            if (session?.token == cached.token &&
+                (error is AuthFailure.AccessRevoked || error is AuthFailure.Http && error.status in listOf(401, 403))) clearSession()
             throw error
         }
         // A late response must never restore a session after logout or a different sign-in.

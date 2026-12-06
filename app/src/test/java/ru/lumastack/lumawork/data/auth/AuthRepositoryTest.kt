@@ -5,17 +5,58 @@ import java.io.IOException
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import androidx.lifecycle.viewModelScope
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import ru.lumastack.lumawork.domain.model.UserProfile
 import ru.lumastack.lumawork.data.session.RememberedEmailStore
 import ru.lumastack.lumawork.data.session.SessionStore
 import ru.lumastack.lumawork.domain.model.AppSession
 import ru.lumastack.lumawork.domain.model.AppUser
+import ru.lumastack.lumawork.ui.auth.AuthPhase
+import ru.lumastack.lumawork.ui.auth.AuthViewModel
 
 class AuthRepositoryTest {
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `cached session opens the shell before validation and remains available offline`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val checkStarted = CompletableDeferred<Unit>()
+        val connection = CompletableDeferred<Unit>()
+        val cached = session()
+        val model = AuthViewModel(repository(FakeAuthApi(beforeCurrentUser = {
+            checkStarted.complete(Unit)
+            connection.await()
+        }), cached))
+        try {
+            runCurrent()
+            assertTrue(checkStarted.isCompleted)
+            assertEquals(AuthPhase.Authenticated, model.state.value.phase)
+            assertSame(cached, model.state.value.session)
+            assertFalse(model.state.value.isLoading)
+
+            connection.completeExceptionally(IOException("offline"))
+            runCurrent()
+            assertEquals(AuthPhase.Authenticated, model.state.value.phase)
+            assertSame(cached, model.state.value.session)
+            assertTrue(model.state.value.isOffline)
+        } finally {
+            model.viewModelScope.cancel()
+            Dispatchers.resetMain()
+        }
+    }
     @Test
     fun `account deletion rejects a different email before sending the request`() = runBlocking {
         val api = FakeAuthApi()
@@ -172,6 +213,7 @@ private class FakeAuthApi(
     private val accountDeletionError: Exception? = null,
     private val currentUserError: Exception? = null,
     private val beforeProfileUpdate: suspend () -> Unit = {},
+    private val beforeCurrentUser: suspend () -> Unit = {},
 ) : AuthApi {
     var requestedEmail: String? = null
     var profileWrites = 0
@@ -192,6 +234,7 @@ private class FakeAuthApi(
     override suspend fun verifyCode(email: String, code: String): AppSession = error("unused")
 
     override suspend fun currentUser(token: String): AppUser {
+        beforeCurrentUser()
         currentUserError?.let { throw it }
         return user
     }

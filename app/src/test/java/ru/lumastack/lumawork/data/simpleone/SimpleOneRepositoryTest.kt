@@ -727,6 +727,7 @@ private class FakeSimpleOneApi(
     var lastUpdatedSince: String? = null
     var syncCalls = 0
     val headCalls = mutableListOf<ClosedRequestsSyncScope>()
+    val syncScopes = mutableListOf<ClosedRequestsSyncScope>()
 
     override suspend fun closedSyncHead(userId: String, authKey: String, scope: ClosedRequestsSyncScope): ClosedRequestsSyncCursor? {
         headCalls += scope
@@ -737,6 +738,7 @@ private class FakeSimpleOneApi(
     override suspend fun closedSyncChanges(userId: String, authKey: String, scope: ClosedRequestsSyncScope,
         since: ClosedRequestsSyncCursor?, knownVersions: Map<String, String>, onProgress: suspend (ClosedRequestsSyncProgress) -> Unit): ClosedRequestsSyncBatch {
         beforeSync()
+        syncScopes += scope
         syncCalls++
         lastUpdatedSince = since?.updatedAt
         val listed = closedRequests(userId, authKey)
@@ -929,10 +931,14 @@ class RequestsBootstrapTest {
             first.updateStatusFilter(ActiveRequestsStatusFilter.Waiting)
 
             val restored = model(repository(), offline = true)
+            settled(restored)
             assertEquals(ActiveRequestsStatusFilter.Waiting, restored.state.value.statusFilter)
             restored.updateStatusFilter(ActiveRequestsStatusFilter.All)
-            assertEquals(ActiveRequestsStatusFilter.All, model(repository(), offline = true).state.value.statusFilter)
+            val reset = model(repository(), offline = true)
+            settled(reset)
+            assertEquals(ActiveRequestsStatusFilter.All, reset.state.value.statusFilter)
             val otherOwner = SimpleOneViewModel(repository(), "other-owner", true).also(models::add)
+            settled(otherOwner)
             assertEquals(ActiveRequestsStatusFilter.All, otherOwner.state.value.statusFilter)
         } finally {
             models.forEach { it.viewModelScope.coroutineContext[Job]?.cancelAndJoin() }; models.clear(); Dispatchers.resetMain()
@@ -1289,11 +1295,15 @@ class RequestsBootstrapTest {
             val started = CompletableDeferred<Unit>()
             val release = CompletableDeferred<Unit>()
             val api = FakeSimpleOneApi(beforeSync = { started.complete(Unit); release.await() })
+            val now = 1_800_000_000_000L
             val cache = FakeSimpleOneSupplementalCache().apply {
                 archives["owner"] = ClosedSimpleOneArchive(listOf(request()), isComplete = true, queryRevision = 2,
-                    syncRevision = 1, syncUserId = "simple-user", wideCursor = ClosedRequestsSyncCursor("2026-10-27 12:00:00", "request-1"))
+                    syncRevision = 1, syncUserId = "simple-user",
+                    wideCursor = ClosedRequestsSyncCursor("2026-10-27 12:00:00", "request-1"),
+                    lastWideSyncAtEpochMillis = now - 60_000)
             }
-            val model = model(SimpleOneRepository(api, session(), FakeSimpleOneCache(), cache))
+            val model = SimpleOneViewModel(SimpleOneRepository(api, session(), FakeSimpleOneCache(), cache),
+                "owner", false, nowEpochMillis = { now }).also(models::add)
             settled(model)
             model.refreshClosedRequests()
             started.await()
@@ -1306,6 +1316,37 @@ class RequestsBootstrapTest {
             release.complete(Unit)
             settled(model)
             assertEquals(1, api.archiveCalls)
+        } finally { models.forEach { it.viewModelScope.coroutineContext[Job]?.cancelAndJoin() }; models.clear(); Dispatchers.resetMain() }
+    }
+
+    @Test fun `recent archive checks precede due wide check without another export`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        try {
+            var now = 1_800_000_000_000L
+            val cursor = ClosedRequestsSyncCursor("2026-10-27 12:00:00", "request-1")
+            val cache = FakeSimpleOneSupplementalCache().apply {
+                archives["owner"] = ClosedSimpleOneArchive(
+                    requests = listOf(request()), isComplete = true, queryRevision = 2,
+                    syncUserId = "simple-user", monthlyCursor = cursor, wideCursor = cursor,
+                    lastWideSyncAtEpochMillis = now,
+                )
+            }
+            val api = FakeSimpleOneApi()
+            val repository = SimpleOneRepository(api, session(), FakeSimpleOneCache(), cache, nowEpochMillis = { now })
+            val model = SimpleOneViewModel(repository, "owner", false, nowEpochMillis = { now }).also(models::add)
+            settled(model)
+
+            model.refreshClosedRequests()
+            settled(model)
+            assertEquals(listOf(ClosedRequestsSyncScope.Monthly), api.syncScopes)
+
+            now += 15 * 60 * 1_000
+            model.refreshClosedRequests()
+            settled(model)
+            assertEquals(listOf(ClosedRequestsSyncScope.Monthly, ClosedRequestsSyncScope.Monthly, ClosedRequestsSyncScope.All), api.syncScopes)
+            assertEquals(0, api.exportCalls)
+            assertEquals(now, model.state.value.closedArchive.lastWideSyncAtEpochMillis)
+            assertTrue(model.state.value.closedArchive.requests.any { it.number == "REQ1" })
         } finally { models.forEach { it.viewModelScope.coroutineContext[Job]?.cancelAndJoin() }; models.clear(); Dispatchers.resetMain() }
     }
 

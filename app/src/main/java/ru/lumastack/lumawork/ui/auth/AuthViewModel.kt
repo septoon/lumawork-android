@@ -136,7 +136,11 @@ class AuthViewModel(private val repository: AuthRepository) : ViewModel() {
 
     private fun refreshSession() {
         viewModelScope.launch {
-            when (val result = repository.restoreSession()) {
+            val token = cachedSession?.token ?: return@launch
+            val result = repository.restoreSession()
+            val current = repository.session
+            if (current != null && current.token != token) return@launch
+            when (result) {
                 is RestoreResult.Active -> mutableState.update {
                     it.copy(session = result.session, email = result.session.user.email, isOffline = false)
                 }

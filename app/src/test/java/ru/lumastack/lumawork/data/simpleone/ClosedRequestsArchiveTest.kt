@@ -26,10 +26,14 @@ class ClosedRequestsArchiveTest {
                 return@addInterceptor Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
                     .body("""{"status":"OK","data":{"value":"$version"}}""".toResponseBody()).build()
             }
-            assertEquals("wide^ORDERBYDESCsys_updated_at^ORDERBYDESCsys_id", chain.request().url.queryParameter("condition"))
-            val page = chain.request().url.queryParameter("page")!!.toInt()
+            val url = chain.request().url
+            val head = url.queryParameter("per_page") == "1"
+            val condition = if (head) "wide" else "(wide)^sys_updated_at>=2026-10-28 12:00:00"
+            assertEquals("$condition^ORDERBYDESCsys_updated_at^ORDERBYDESCsys_id", url.queryParameter("condition"))
+            val page = url.queryParameter("page")!!.toInt()
             // Equal timestamp rows must also be in descending sys_id order.
-            val rows = if (page == 1) (20 downTo 1).joinToString(",") { syncItem(it.toString().padStart(3, '0')) }
+            val rows = if (head) syncItem("020")
+                else if (page == 1) (20 downTo 1).joinToString(",") { syncItem(it.toString().padStart(3, '0')) }
                 else listOf(syncItem("000"), syncItem("old")).joinToString(",")
             Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
                 .body("""{"status":"OK","data":{"list":[$rows],"total_count":5000}}""".toResponseBody()).build()
@@ -38,6 +42,7 @@ class ClosedRequestsArchiveTest {
             .closedRequestsSince("user", "auth", "2026-10-28 12:00:00")
         assertEquals(21, records.size)
         assertEquals(26, calls.get()) // two pages + 22 cells, followed by the head page and cell
+        assertTrue(records.any { it.sysId == "000" })
         assertTrue(records.none { it.sysId == "old" })
     }
 

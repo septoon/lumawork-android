@@ -119,16 +119,20 @@ private fun TabletAppShellPreview() {
 }
 
 @Composable
-internal fun PreviewShell() {
+internal fun PreviewShell(onRequestLoadStarted: (() -> Unit)? = null) {
     LumaWorkTheme {
         val context = LocalContext.current
         val session by previewAuthRepository.sessionChanges.collectAsState()
+        val requests = androidx.compose.runtime.remember(onRequestLoadStarted) { previewSimpleOneRepository(onRequestLoadStarted) }
+        val ftp = androidx.compose.runtime.remember(onRequestLoadStarted) {
+            previewFtpRepository(simulatesStoredSession = onRequestLoadStarted != null)
+        }
         AppShell(
             session = session ?: previewSession,
             authRepository = previewAuthRepository,
             isOffline = false,
             routeRepository = previewRouteRepository,
-            simpleOneRepository = previewSimpleOneRepository,
+            simpleOneRepository = requests,
             leaderboardRepository = ru.lumastack.lumawork.ui.analytics.rememberPreviewLeaderboard(context),
             coordinationRepository = previewCoordinationRepository,
             timeReportRepository = previewTimeReportRepository,
@@ -141,7 +145,7 @@ internal fun PreviewShell() {
             vehicleImageRepository = rememberPreviewVehicleImageRepository(context),
             fuelRepository = previewFuelRepository,
             wikiRepository = previewWikiRepository,
-            ftpRepository = previewFtpRepository,
+            ftpRepository = ftp,
             salaryRepository = previewSalaryRepository,
             feedbackRepository = previewFeedbackRepository,
             adminRepository = previewAdminRepository,
@@ -196,13 +200,21 @@ private val previewRouteRepository = RouteRepository(
     },
 )
 
-private val previewSimpleOneRepository = SimpleOneRepository(
+private fun previewSimpleOneRepository(onRequestLoadStarted: (() -> Unit)?) = SimpleOneRepository(
     api = object : SimpleOneApi {
         override suspend fun login(username: String, password: String): String = "preview-auth"
-        override suspend fun currentUser(authKey: String): SimpleOneUser = error("unused")
-        override suspend fun activeRequests(userId: String, authKey: String): List<SimpleOneRequest> = emptyList()
+        override suspend fun currentUser(authKey: String): SimpleOneUser = SimpleOneUser(sysId = "preview-user", username = "preview", firstName = "", lastName = "")
+        override suspend fun activeRequests(userId: String, authKey: String): List<SimpleOneRequest> {
+            val reportStarted = onRequestLoadStarted ?: return emptyList()
+            reportStarted()
+            kotlinx.coroutines.awaitCancellation()
+        }
         override suspend fun closedRequests(userId: String, authKey: String): List<SimpleOneRequest> = emptyList()
-        override suspend fun exportClosedRequests(userId: String, authKey: String): ByteArray = error("unused")
+        override suspend fun exportClosedRequests(userId: String, authKey: String): ByteArray {
+            val reportStarted = checkNotNull(onRequestLoadStarted)
+            reportStarted()
+            kotlinx.coroutines.awaitCancellation()
+        }
         override suspend fun timeReportEntries(authKey: String): List<TimeReportEntry> = emptyList()
         override suspend fun exportTimeReport(userId: String, authKey: String): ByteArray = error("unused")
         override suspend fun backpackItems(authKey: String): List<BackpackItem> = emptyList()
@@ -217,7 +229,9 @@ private val previewSimpleOneRepository = SimpleOneRepository(
         ): List<SimpleOneRequest> = emptyList()
     },
     sessionStore = object : SimpleOneSessionStore {
-        override fun read(ownerUserId: String): StoredSimpleOneSession? = null
+        override fun read(ownerUserId: String): StoredSimpleOneSession? = onRequestLoadStarted?.let {
+            StoredSimpleOneSession(ownerUserId, "preview-auth", "preview")
+        }
         override fun save(session: StoredSimpleOneSession) = Unit
         override fun clear(ownerUserId: String) = Unit
         override fun readUsername(ownerUserId: String): String = ""
@@ -430,7 +444,15 @@ private val previewWikiRepository = WikiRepository(
     },
 )
 
-private val previewFtpRepository = FtpRepository(
+private fun previewFtpRepository(simulatesStoredSession: Boolean) = FtpRepository(
+    access = ru.lumastack.lumawork.data.simpleone.SimpleOneAccess(
+        currentOwner = { previewSession.user.id.takeIf { simulatesStoredSession } },
+        readSession = { owner ->
+            StoredSimpleOneSession(owner, "preview-auth", "preview").takeIf {
+                simulatesStoredSession && owner == previewSession.user.id
+            }
+        },
+    ),
     api = object : FtpApi {
         override suspend fun files(token: String, path: String) = FtpDirectoryResponse(path).also { previewRefresh("ftp") }
     },

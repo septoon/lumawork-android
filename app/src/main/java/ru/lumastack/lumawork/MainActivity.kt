@@ -11,7 +11,6 @@ import androidx.activity.compose.setContent
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
-import androidx.compose.runtime.withFrameNanos
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.lifecycle.lifecycleScope
@@ -30,6 +29,7 @@ data class RequestNotificationNavigation(val requestId: String, val consume: () 
 val LocalRequestNotification = staticCompositionLocalOf<RequestNotificationNavigation?> { null }
 
 class MainActivity : ComponentActivity() {
+    private var readyContainer: AppContainer? = null
     private val pendingRequest = mutableStateOf<RequestNotificationNavigation?>(null)
     private fun receiveNotification(value: Intent?) {
         if (value?.action != AndroidRequestNotificationDelivery.ACTION_OPEN_REQUESTS) return
@@ -47,14 +47,14 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        val container = readyContainer ?: return
         lifecycleScope.launch {
-            val container = withContext(Dispatchers.IO) { (application as LumaWorkApplication).container }
             container.leaderboardAccess.refresh()
             container.workStatistics.resumePending()
         }
     }
     override fun onStop() {
-        (application as LumaWorkApplication).container.workStatistics.stopRetries()
+        readyContainer?.workStatistics?.stopRetries()
         super.onStop()
     }
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -68,10 +68,9 @@ class MainActivity : ComponentActivity() {
         setContent {
             LumaWorkTheme {
                 val startupContainer by produceState<AppContainer?>(null, app) {
-                    // Let the lightweight loading screen reach the display before composing the shell.
-                    withFrameNanos { }
-                    withFrameNanos { }
-                    value = withContext(Dispatchers.IO) { app.container }
+                    val initialized = withContext(Dispatchers.IO) { app.container }
+                    readyContainer = initialized
+                    value = initialized
                 }
                 val container = startupContainer
                 if (container == null) {

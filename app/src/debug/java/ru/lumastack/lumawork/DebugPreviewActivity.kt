@@ -18,11 +18,17 @@ class DebugPreviewActivity : ComponentActivity() {
         setContent {
             val previewContext = remember { PreviewStorageContext(this) }
             CompositionLocalProvider(LocalContext provides previewContext) {
-                if (intent.getStringExtra("screen") == "leaderboard")
-                    ru.lumastack.lumawork.ui.analytics.LeaderboardPreview(previewContext, intent.getBooleanExtra("dark", false))
-                else PreviewShell()
+                when (intent.getStringExtra("screen")) {
+                    "leaderboard" -> ru.lumastack.lumawork.ui.analytics.LeaderboardPreview(previewContext, intent.getBooleanExtra("dark", false))
+                    "slow-requests" -> PreviewShell(onRequestLoadStarted = requestLoadsStarted::countDown)
+                    else -> PreviewShell()
+                }
             }
         }
+    }
+
+    companion object {
+        val requestLoadsStarted = java.util.concurrent.CountDownLatch(2)
     }
 }
 

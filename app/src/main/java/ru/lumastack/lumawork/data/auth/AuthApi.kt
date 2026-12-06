@@ -65,9 +65,9 @@ class OkHttpAuthApi(
         }
     }
 
-    override suspend fun currentUser(token: String): AppUser {
+    override suspend fun currentUser(token: String): AppUser = withContext(Dispatchers.IO) {
         val request = requestBuilder("/me", token).get().build()
-        return execute(request, timeoutSeconds = 8).use { response ->
+        execute(request, timeoutSeconds = 8).use { response ->
             val body = requireSuccess(response)
             decode<CurrentUserResponse>(body).user
         }
@@ -92,11 +92,11 @@ class OkHttpAuthApi(
         }
     }
 
-    override suspend fun syncRouteAddresses(token: String, simpleOneAuth: String?): AppUser {
+    override suspend fun syncRouteAddresses(token: String, simpleOneAuth: String?): AppUser = withContext(Dispatchers.IO) {
         val request = requestBuilder("/api/v2/profile/route-addresses/sync", token)
             .apply { if (simpleOneAuth != null) header("X-SimpleOne-Auth", simpleOneAuth) }
             .post(ByteArray(0).toRequestBody(null)).build()
-        return execute(request).use {
+        execute(request).use {
             if (it.code == 403 && it.header("X-SimpleOne-Access") == "denied") throw IOException("Требуется авторизация SimpleOne.")
             decode<CurrentUserResponse>(requireSuccess(it)).user
         }

@@ -38,14 +38,7 @@ fun HomeSkeletonScreen() {
         .clearAndSetSemantics { contentDescription = "Загружается главная" }, contentAlignment = Alignment.TopCenter) {
         val tablet = maxWidth >= 600.dp
         Column(Modifier.widthIn(max = 1200.dp).fillMaxWidth()) {
-            Row(Modifier.fillMaxWidth().height(64.dp).padding(horizontal = AppContentHorizontalPadding),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                SkeletonBlock(phase, Modifier.size(32.dp), round = true)
-                Spacer(Modifier.weight(1f))
-                SkeletonBlock(phase, Modifier.width(96.dp).height(18.dp))
-                Spacer(Modifier.weight(1f))
-                SkeletonBlock(phase, Modifier.size(40.dp), round = true)
-            }
+            Spacer(Modifier.height(64.dp))
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = AppContentHorizontalPadding, vertical = 20.dp),
                 verticalArrangement = Arrangement.spacedBy(18.dp)) {
                 if (tablet) SkeletonDay(phase)

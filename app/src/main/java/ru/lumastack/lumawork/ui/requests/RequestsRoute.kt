@@ -15,8 +15,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Semaphore
@@ -46,6 +51,16 @@ fun RequestsRoute(session: AppSession, repository: SimpleOneRepository, state: S
 @Composable
 private fun RequestsRouteContent(session: AppSession, repository: SimpleOneRepository, state: SimpleOneUiState,
     widthClass: AppWidthClass, actions: RequestsActions) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val canRefreshArchive = state.mode == RequestsMode.Closed && state.isAuthorized && !state.isOffline
+    LaunchedEffect(lifecycle, canRefreshArchive, actions) {
+        if (canRefreshArchive) lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (isActive) {
+                delay(120_000)
+                actions.onRefreshClosed()
+            }
+        }
+    }
     val json = remember { Json { ignoreUnknownKeys = true; encodeDefaults = true } }
     val records = remember(state.activeRequests, state.closedArchive.requests) { state.activeRequests + state.closedArchive.requests }
     val comments = rememberClientPersonalCommentsController(LocalClientPersonalCommentsRepository.current, state.isOffline, records)
@@ -158,6 +173,8 @@ private fun RequestsToolbar(state: SimpleOneUiState, actions: RequestsActions, c
                 DropdownMenuItem({ Text("Обновить активные из SimpleOne") }, { act(actions.onRefreshActive) }, enabled = !state.isOffline && !state.isRefreshingActive)
                 DropdownMenuItem({ Text("Обновить личные комментарии") }, { act { scope.launch { comments.repository.refresh({ comments.offline }, force = true) } } }, enabled = !state.isOffline && !refreshingComments)
                 DropdownMenuItem({ Text("Обновить закрытые из SimpleOne") }, { act(actions.onRefreshClosed) }, enabled = !state.isOffline && !archiveBusy)
+                DropdownMenuItem({ Text("Проверить весь закрытый архив") }, { act(actions.onRefreshWholeArchive) },
+                    enabled = state.isAuthorized && !state.isOffline && !archiveBusy)
                 DropdownMenuItem({ Text("Комментарий") }, { act { comments.openEditor() } }, enabled = !state.isOffline)
                 DropdownMenuItem({ Text("Выйти из SimpleOne") }, { act(actions.onSignOut) }, enabled = state.isAuthorized)
                 HorizontalDivider()
@@ -173,11 +190,11 @@ private fun RequestsToolbar(state: SimpleOneUiState, actions: RequestsActions, c
         }
     }
     Column {
-        if (state.isClosedLoading) {
+        if (state.mode == RequestsMode.Closed && state.isClosedLoading && state.hasLoadedClosedArchive) {
             Row(Modifier.fillMaxWidth().padding(horizontal = AppContentHorizontalPadding, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                Text(state.closedSyncProgressText ?: "Обновляю закрытые заявки…",
+                Text(state.closedSyncProgressText ?: "Обновляю список заявок",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }

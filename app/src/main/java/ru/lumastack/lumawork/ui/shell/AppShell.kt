@@ -169,7 +169,7 @@ fun AppShell(
     onLogout: () -> Unit,
 ) {
     val simpleOneViewModel: SimpleOneViewModel = viewModel(
-        key = "simpleone-${session.user.id}-${session.token.hashCode()}-$isOffline",
+        key = "simpleone-${session.user.id}-${session.token.hashCode()}",
         factory = SimpleOneViewModel.factory(simpleOneRepository, session.user.id, isOffline),
     )
     val commentsJson = remember { kotlinx.serialization.json.Json { ignoreUnknownKeys = true; encodeDefaults = true } }
@@ -177,6 +177,20 @@ fun AppShell(
         session, ru.lumastack.lumawork.BuildConfig.API_ORIGIN, commentsJson, isOffline,
     )
     val simpleOneState by simpleOneViewModel.state.collectAsStateWithLifecycle()
+    DisposableEffect(simpleOneViewModel) {
+        onDispose { simpleOneViewModel.updateOffline(true) }
+    }
+    androidx.compose.runtime.LaunchedEffect(simpleOneViewModel, isOffline) {
+        simpleOneViewModel.updateOffline(isOffline)
+    }
+    val refreshStoredRequests = !isOffline && !simpleOneState.isInitializing && simpleOneState.isAuthorized
+    androidx.compose.runtime.LaunchedEffect(simpleOneViewModel, refreshStoredRequests) {
+        if (refreshStoredRequests) simpleOneViewModel.refreshActiveRequests()
+    }
+    val refreshStoredArchive = refreshStoredRequests && !simpleOneState.isRestoringClosedArchive
+    androidx.compose.runtime.LaunchedEffect(simpleOneViewModel, refreshStoredArchive) {
+        if (refreshStoredArchive) simpleOneViewModel.refreshClosedRequests()
+    }
     val protectedRevision by ftpRepository.access.changes.collectAsStateWithLifecycle()
     androidx.compose.runtime.LaunchedEffect(session.user.id, session.user.profile?.city, simpleOneState.isAuthorized, protectedRevision, isOffline) {
         if (!isOffline) {
@@ -221,6 +235,7 @@ fun AppShell(
             onInitialLoad = simpleOneViewModel::initialLoad,
             onDismissConnection = simpleOneViewModel::dismissConnection,
             onRefreshClosed = simpleOneViewModel::refreshClosedRequests,
+            onRefreshWholeArchive = simpleOneViewModel::refreshWholeArchive,
             onImportArchive = simpleOneViewModel::importArchive,
             onExportArchive = simpleOneViewModel::exportArchive,
             onCleanupArchive = simpleOneViewModel::cleanupArchive,
@@ -505,7 +520,7 @@ private fun AppTopBar(
             when {
                 workScheduleOpen -> Text("График работы", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 destination == AppDestination.Home -> {
-                    val routeModel: RouteViewModel = viewModel(key = "route-${session.user.id}-${session.token.hashCode()}-$isOffline",
+                    val routeModel: RouteViewModel = viewModel(key = "route-${session.user.id}-${session.token.hashCode()}",
                         factory = RouteViewModel.factory(routeRepository, session, isOffline))
                     val routeState by routeModel.state.collectAsStateWithLifecycle()
                     AppSegmentedControl(titles = RouteWorkType.entries.map { it.title },
@@ -704,7 +719,6 @@ private fun DestinationContent(
                 onOpenDestination = onSelect,
                 onRefreshRequests = simpleOneActions.onRefreshActive,
                 fuelRepository = fuelRepository,
-                simpleOneRepository = simpleOneRepository,
                 requestsActions = simpleOneActions,
             )
             AppDestination.Requests -> RequestsRoute(

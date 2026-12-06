@@ -60,9 +60,10 @@ data class RouteUiState(
 class RouteViewModel(
     private val repository: RouteRepository,
     private val session: AppSession,
-    private val startOffline: Boolean,
+    startOffline: Boolean,
     today: LocalDate = LocalDate.now(),
 ) : ViewModel() {
+    private var isOffline = startOffline
     private var settings = RouteSettings.from(session.user.profile)
     private val persistMutex = Mutex()
     private var loadJob: Job? = null
@@ -85,6 +86,12 @@ class RouteViewModel(
                 }
             }
         }
+        load()
+    }
+
+    fun updateOffline(offline: Boolean) {
+        if (offline == isOffline) return
+        isOffline = offline
         load()
     }
 
@@ -144,7 +151,7 @@ class RouteViewModel(
     }
 
     fun refreshOfficeAddresses() {
-        if (state.value.isLoadingOffices || startOffline) return
+        if (state.value.isLoadingOffices || isOffline) return
         mutableState.update { it.copy(isLoadingOffices = true) }
         viewModelScope.launch {
             try {
@@ -181,7 +188,7 @@ class RouteViewModel(
     suspend fun deleteArchivedRoute(date: String, workType: RouteWorkType) = deleteArchivedRecord(date, workType)
 
     private suspend fun deleteArchivedRecord(date: String, workType: RouteWorkType?) {
-        if (startOffline) throw IllegalStateException("Для удаления требуется подключение к интернету.")
+        if (isOffline) throw IllegalStateException("Для удаления требуется подключение к интернету.")
         if (isProcessingQueue || state.value.isSending || state.value.isDeletingArchivedDay) {
             throw IllegalStateException("Дождитесь завершения отправки маршрута.")
         }
@@ -325,27 +332,36 @@ class RouteViewModel(
         loadJob = viewModelScope.launch {
             try {
                 excludedDates = repository.excludedDates(session)
-                if (!startOffline) {
-                    try { excludedDates = repository.syncExcludedDates(session) }
-                    catch (cancelled: CancellationException) { throw cancelled }
-                    catch (_: Exception) { /* Persisted exclusions still suppress automatic re-import while offline. */ }
-                }
-                if (generation != requestedGeneration) return@launch
-                val current = state.value.record
-                if (editRevision == initialRevision && excludedDates.excludesRoute(date, workType) && !repository.pendingRestores(session).excludesRoute(date, workType)
-                    && (current.sent || current.queuedForSend)) {
-                    mutableState.update { it.copy(record = defaultRouteDay(date, settings, workType).copy(periodStartOdometer = current.periodStartOdometer)) }
-                }
                 val local = persistMutex.withLock { repository.readLocal(session, date, settings, workType) }
-                val initialDay = local ?: repository.newDay(session, date, settings, workType, refreshHistory = !startOffline)
+                val initialDay = local ?: repository.newDay(session, date, settings, workType, refreshHistory = false)
                 if (generation != requestedGeneration) return@launch
                 val odometer = repository.readOdometer(session, date.take(7))
                 val hasOdometerSetting = repository.hasOdometerSetting(session, date.take(7))
                 if (generation != requestedGeneration) return@launch
                 if (editRevision == initialRevision) mutableState.update { it.copy(record = initialDay.copy(periodStartOdometer = if (hasOdometerSetting) odometer else initialDay.periodStartOdometer)) }
-                val requestedRecord = state.value.record
-                val requestedRevision = editRevision
-                if (!startOffline) {
+                if (!isOffline) {
+                    try { excludedDates = repository.syncExcludedDates(session) }
+                    catch (cancelled: CancellationException) { throw cancelled }
+                    catch (_: Exception) { /* Persisted exclusions still apply. */ }
+                    val excluded = excludedDates.excludesRoute(date, workType) &&
+                        !repository.pendingRestores(session).excludesRoute(date, workType)
+                    if (generation != requestedGeneration) return@launch
+                    if (excluded) {
+                        val current = state.value.record
+                        if (editRevision == initialRevision && (current.sent || current.queuedForSend)) {
+                            mutableState.update { it.copy(record = defaultRouteDay(date, settings, workType)
+                                .copy(periodStartOdometer = current.periodStartOdometer)) }
+                        }
+                        return@launch
+                    }
+                    if (local == null && editRevision == initialRevision) {
+                        val inherited = repository.newDay(session, date, settings, workType, refreshHistory = true)
+                        if (generation != requestedGeneration) return@launch
+                        if (editRevision == initialRevision) mutableState.update { it.copy(record = inherited
+                            .copy(periodStartOdometer = if (hasOdometerSetting) odometer else inherited.periodStartOdometer)) }
+                    }
+                    val requestedRecord = state.value.record
+                    val requestedRevision = editRevision
                     val remote = repository.refresh(session, date, settings,
                         if (local == null && editRevision == initialRevision) null else requestedRecord, workType)
                     if (remote != null) persistMutex.withLock {
@@ -373,7 +389,7 @@ class RouteViewModel(
     }
 
     private fun processQueue() {
-        if (state.value.isDeletingArchivedDay || startOffline || isProcessingQueue || state.value.isSending) return
+        if (state.value.isDeletingArchivedDay || isOffline || isProcessingQueue || state.value.isSending) return
         isProcessingQueue = true
         viewModelScope.launch {
             try {
@@ -398,7 +414,7 @@ class RouteViewModel(
 
     private fun suggestOdometer() {
         val month = state.value.record.date.take(7)
-        if (startOffline || state.value.record.periodStartOdometer != null || !requestedOdometerMonths.add(month)) return
+        if (isOffline || state.value.record.periodStartOdometer != null || !requestedOdometerMonths.add(month)) return
         val revision = odometerRevision
         viewModelScope.launch {
             try {

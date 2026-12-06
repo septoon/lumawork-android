@@ -66,9 +66,11 @@ data class SimpleOneUiState(
 class SimpleOneViewModel(
     private val repository: SimpleOneRepository,
     private val ownerUserId: String,
-    private val startOffline: Boolean,
+    startOffline: Boolean,
+    private val nowEpochMillis: () -> Long = System::currentTimeMillis,
 ) : ViewModel() {
-    private val mutableState = MutableStateFlow(SimpleOneUiState(isOffline = startOffline, statusFilter = repository.rememberedStatusFilter(ownerUserId)))
+    private val mutableState = MutableStateFlow(SimpleOneUiState(isOffline = startOffline))
+    private val isOffline: Boolean get() = state.value.isOffline
     val state: StateFlow<SimpleOneUiState> = mutableState.asStateFlow()
     private var activeJob: Job? = null
     private var archiveJob: Job? = null
@@ -79,15 +81,32 @@ class SimpleOneViewModel(
     private var authJob: Job? = null
     private var identityJob: Job? = null
     private var sessionEpoch = 0L
+    private var lastWideAttemptAt: Long? = null
+    private var statusFilterEdited = false
 
     init {
         restore()
+    }
+
+    fun updateOffline(offline: Boolean) {
+        if (offline == isOffline) return
+        mutableState.update { it.copy(isOffline = offline) }
+        if (offline) {
+            activeJob?.cancel()
+            archiveJob?.cancel()
+            identityJob?.cancel()
+            authJob?.cancel()
+            detailJob?.cancel()
+            mutableState.update { it.copy(isLoading = false, isResolvingUser = false,
+                isDetailLoading = false, hydratingRequestIds = emptySet(), showConnection = false) }
+        }
     }
 
     fun updateUsername(value: String) { mutableState.update { it.copy(username = value, errorMessage = null) } }
     fun updatePassword(value: String) { mutableState.update { it.copy(password = value, errorMessage = null) } }
     fun updateSearchQuery(value: String) { mutableState.update { it.copy(searchQuery = value) } }
     fun updateStatusFilter(value: ActiveRequestsStatusFilter) {
+        statusFilterEdited = true
         repository.saveStatusFilter(ownerUserId, value)
         mutableState.update { it.copy(statusFilter = value) }
     }
@@ -100,7 +119,7 @@ class SimpleOneViewModel(
     fun initialLoad() {
         val state = state.value
         if (state.isInitializing || state.isRefreshingActive) return
-        if (startOffline) {
+        if (isOffline) {
             mutableState.update { it.copy(initialLoadRequested = true, errorMessage = "Для загрузки заявок требуется подключение к сети.") }
         } else if (!state.isAuthorized) {
             mutableState.update { it.copy(initialLoadRequested = true, showConnection = true, errorMessage = null) }
@@ -114,7 +133,7 @@ class SimpleOneViewModel(
 
     private fun signIn(loadRequests: Boolean) {
         val state = state.value
-        if (startOffline || state.isLoading || authJob?.isActive == true) return
+        if (isOffline || state.isLoading || authJob?.isActive == true) return
         if (state.username.isBlank() || state.password.isBlank()) {
             mutableState.update { it.copy(errorMessage = "Укажите логин и пароль SimpleOne.") }; return
         }
@@ -137,7 +156,7 @@ class SimpleOneViewModel(
 
     fun ensureCurrentUser() {
         val current = state.value
-        if (startOffline || !current.isAuthorized || current.isInitializing || current.snapshot.currentUser != null || identityJob?.isActive == true) return
+        if (isOffline || !current.isAuthorized || current.isInitializing || current.snapshot.currentUser != null || identityJob?.isActive == true) return
         val epoch = sessionEpoch
         mutableState.update { it.copy(isResolvingUser = true) }
         identityJob = viewModelScope.launch {
@@ -154,12 +173,12 @@ class SimpleOneViewModel(
     }
 
     fun refresh() {
-        if (state.value.mode == RequestsMode.Closed) loadClosedArchive() else refreshActiveRequests()
+        if (state.value.mode == RequestsMode.Closed) refreshClosedRequests() else refreshActiveRequests()
     }
 
     fun refreshActiveRequests() {
         val state = state.value
-        if (startOffline || !state.isAuthorized || state.isInitializing || state.isLoading || activeJob?.isActive == true) return
+        if (isOffline || !state.isAuthorized || state.isInitializing || state.isLoading || activeJob?.isActive == true) return
         val epoch = sessionEpoch
         mutableState.update { it.copy(isLoading = true, errorMessage = null, notice = null) }
         activeJob = viewModelScope.launch {
@@ -182,8 +201,9 @@ class SimpleOneViewModel(
         }
     }
 
-    fun refreshAnalytics() { loadClosedArchive(allowRankingBaseline = true) }
+    fun refreshAnalytics() { loadClosedArchive(wide = true, allowRankingBaseline = true) }
     fun refreshClosedRequests() { loadClosedArchive() }
+    fun refreshWholeArchive() { loadClosedArchive(wide = true) }
 
     fun signOut() {
         sessionEpoch++
@@ -199,8 +219,8 @@ class SimpleOneViewModel(
         detailJob?.cancel()
         val epoch = sessionEpoch
         val revision = ++detailRevision
-        mutableState.update { it.copy(selectedRequest = request, isDetailLoading = !startOffline, detailErrorMessage = null) }
-        if (startOffline) return
+        mutableState.update { it.copy(selectedRequest = request, isDetailLoading = !isOffline, detailErrorMessage = null) }
+        if (isOffline) return
         detailJob = viewModelScope.launch {
             try {
                 val detailed = repository.requestDetails(ownerUserId, request)
@@ -233,7 +253,7 @@ class SimpleOneViewModel(
         detailJob?.cancel()
         mutableState.update { it.copy(selectedRequest = null, isDetailLoading = false, detailErrorMessage = null) }
     }
-    suspend fun browserAuthKey(): String? = if (startOffline) null else repository.storedSession(ownerUserId)?.authKey
+    suspend fun browserAuthKey(): String? = if (isOffline) null else repository.storedSession(ownerUserId)?.authKey
     suspend fun exportArchive(): ByteArray = repository.exportClosedArchive(ownerUserId)
 
     fun importArchive(bytes: ByteArray) = mutateArchive { repository.importClosedArchive(ownerUserId, bytes) }
@@ -273,9 +293,12 @@ class SimpleOneViewModel(
             val session = localOrNull { repository.storedSession(ownerUserId) }
             val username = session?.username ?: localOrNull { repository.rememberedUsername(ownerUserId) }.orEmpty()
             val cached = localOrNull { repository.readSnapshot(ownerUserId) }
+            val statusFilter = withContext(Dispatchers.IO) { repository.rememberedStatusFilter(ownerUserId) }
             if (epoch != sessionEpoch) return@launch
             // Session and active requests must not wait for the closed archive and its analytics.
-            mutableState.update { it.copy(username = username, snapshot = cached ?: it.snapshot, isAuthorized = session != null, isInitializing = false, isRestoringClosedArchive = true) }
+            mutableState.update { it.copy(username = username, snapshot = cached ?: it.snapshot,
+                statusFilter = if (statusFilterEdited) it.statusFilter else statusFilter,
+                isAuthorized = session != null, isInitializing = false, isRestoringClosedArchive = true) }
             val archive = localOrNull { repository.readClosedArchive(ownerUserId) }
             val prepared = archive?.let { prepareArchive(it) } ?: PreparedArchive(emptyList(), ClosedRequestsAnalytics())
             if (epoch != sessionEpoch) return@launch
@@ -285,30 +308,42 @@ class SimpleOneViewModel(
         }
     }
 
-    private fun loadClosedArchive(scope: ClosedRequestsSyncScope = ClosedRequestsSyncScope.All, allowRankingBaseline: Boolean = false): Job? {
+    private fun loadClosedArchive(wide: Boolean = false, allowRankingBaseline: Boolean = false) {
         val current = state.value
-        if (startOffline || current.isInitializing || current.isRestoringClosedArchive || current.isClosedLoading || archiveJob?.isActive == true) return null
-        if (!current.isAuthorized) { mutableState.update { it.copy(showConnection = true) }; return null }
+        if (isOffline || current.isInitializing || current.isRestoringClosedArchive || current.isClosedLoading || archiveJob?.isActive == true) return
+        if (!current.isAuthorized) { mutableState.update { it.copy(showConnection = true) }; return }
         val epoch = sessionEpoch
         mutableState.update { it.copy(initialLoadRequested = true, isClosedLoading = true, closedErrorMessage = null,
-            closedSyncProgressText = "Проверяю изменения закрытых заявок…") }
-        val job = viewModelScope.launch {
+            closedSyncProgressText = "Обновляю список заявок") }
+        archiveJob = viewModelScope.launch {
             try {
-                val archive = repository.refreshClosedArchive(ownerUserId, mutableState.value.snapshot, scope,
+                suspend fun publish(archive: ClosedSimpleOneArchive) {
+                    val prepared = prepareArchive(archive)
+                    if (epoch == sessionEpoch) mutableState.update { it.copy(closedArchive = archive,
+                        closedArchiveItems = prepared.items, closedAnalytics = prepared.analytics,
+                        hasLoadedClosedArchive = true, initialArchiveReady = archive.isReady) }
+                }
+                suspend fun sync(scope: ClosedRequestsSyncScope): ClosedSimpleOneArchive = repository.refreshClosedArchive(
+                    ownerUserId, state.value.snapshot, scope,
                     allowRankingBaseline = allowRankingBaseline,
-                    onArchiveUpdated = { checkpoint ->
-                        val prepared = prepareArchive(checkpoint)
-                        if (epoch == sessionEpoch) mutableState.update { it.copy(closedArchive = checkpoint,
-                            closedArchiveItems = prepared.items, closedAnalytics = prepared.analytics,
-                            hasLoadedClosedArchive = true, initialArchiveReady = checkpoint.isReady) }
-                    },
+                    onArchiveUpdated = { publish(it) },
                     onProgress = { progress ->
                         if (epoch == sessionEpoch) mutableState.update { it.copy(closedSyncProgressText = progress) }
-                    })
-                val prepared = prepareArchive(archive)
-                if (epoch != sessionEpoch) return@launch
-                mutableState.update { it.copy(closedArchive = archive, closedArchiveItems = prepared.items, closedAnalytics = prepared.analytics, hasLoadedClosedArchive = true,
-                    initialArchiveReady = archive.isReady, isClosedLoading = false, isAuthorized = true) }
+                    },
+                ).also { publish(it) }
+                // An interrupted wide pass must finish before a monthly pass can mark the archive complete.
+                if (wide || current.closedArchive.hasPendingSync) {
+                    lastWideAttemptAt = nowEpochMillis()
+                    sync(ClosedRequestsSyncScope.All)
+                } else {
+                    val recent = sync(ClosedRequestsSyncScope.Monthly)
+                    val lastWide = listOfNotNull(recent.lastWideSyncAtEpochMillis, lastWideAttemptAt).maxOrNull()
+                    val now = nowEpochMillis()
+                    if (epoch == sessionEpoch && !isOffline && (lastWide == null || now - lastWide >= WIDE_SYNC_INTERVAL_MS)) {
+                        lastWideAttemptAt = now
+                        sync(ClosedRequestsSyncScope.All)
+                    }
+                }
             } catch (error: CancellationException) {
                 if (epoch == sessionEpoch) mutableState.update { it.copy(isClosedLoading = false) }
                 throw error
@@ -320,8 +355,6 @@ class SimpleOneViewModel(
                 if (epoch == sessionEpoch) mutableState.update { it.copy(isClosedLoading = false, closedSyncProgressText = null) }
             }
         }
-        archiveJob = job
-        return job
     }
     // Owned by the screen model, so navigation never discards the parsed/searchable archive.
     private data class PreparedArchive(val items: List<ClosedRequestsItem>, val analytics: ClosedRequestsAnalytics)
@@ -346,6 +379,7 @@ class SimpleOneViewModel(
     }
 
     companion object {
+        private const val WIDE_SYNC_INTERVAL_MS = 15L * 60 * 1_000
         fun factory(repository: SimpleOneRepository, ownerUserId: String, startOffline: Boolean): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {
                 @Suppress("UNCHECKED_CAST")

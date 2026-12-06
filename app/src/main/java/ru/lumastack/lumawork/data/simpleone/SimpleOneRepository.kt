@@ -119,9 +119,9 @@ class SimpleOneRepository(
         ownerUserId: String,
         cached: SimpleOneSnapshot?,
         onSnapshot: suspend (SimpleOneSnapshot, Set<String>) -> Unit = { _, _ -> },
-    ): SimpleOneSnapshot {
+    ): SimpleOneSnapshot = withContext(Dispatchers.IO) {
         val session = storedSession(ownerUserId) ?: throw SimpleOneFailure.MissingCredentials
-        return try {
+        try {
             val fingerprint = simpleOneSessionFingerprint(session)
             val currentUser = cached?.takeIf { it.sessionFingerprint == fingerprint }?.currentUser ?: api.currentUser(session.authKey)
             val listed = api.activeRequests(currentUser.sysId, session.authKey)
@@ -193,7 +193,7 @@ class SimpleOneRepository(
             val currentUser = cachedSnapshot?.takeIf { it.sessionFingerprint == fingerprint }?.currentUser ?: api.currentUser(session.authKey)
             val previous = supplementalCache.readClosedArchive(ownerUserId)
             val hasScopeCursor = when (scope) {
-                ClosedRequestsSyncScope.Monthly -> previous?.monthlyCursor != null
+                ClosedRequestsSyncScope.Monthly -> previous?.monthlyCursor != null || previous?.wideCursor != null
                 ClosedRequestsSyncScope.All -> previous?.wideCursor != null
             }
             val hasCompletedBaseline = hasScopeCursor || previous?.lastWideSyncAtEpochMillis != null
@@ -208,7 +208,7 @@ class SimpleOneRepository(
                 val archive = updateClosedArchive(ownerUserId, session, currentUser.sysId,
                     requireNotNull(previous).copy(syncRevision = 1, syncUserId = currentUser.sysId),
                     scope, onProgress, onArchiveUpdated, statisticsPass)
-                if (statisticsPass == null) workStatistics?.scheduleBaseline(ownerUserId, fingerprint) {
+                if (statisticsPass == null && scope == ClosedRequestsSyncScope.All) workStatistics?.scheduleBaseline(ownerUserId, fingerprint) {
                     refreshClosedArchive(ownerUserId, cachedSnapshot, expectedSessionFingerprint = fingerprint)
                 }
                 return@withLock archive
@@ -304,8 +304,11 @@ class SimpleOneRepository(
         var checkpoint = previous
         val pending = linkedMapOf<String, ClosedRequestsSyncChange>()
         var checkpointAt: Long? = null
+        val scopeCursor = if (scope == ClosedRequestsSyncScope.Monthly)
+            previous.monthlyCursor ?: previous.wideCursor else previous.wideCursor
+        val since = scopeCursor?.let { cursor -> recoveryCursor?.let { minOf(cursor, it) } ?: cursor }
         val batch = api.closedSyncChanges(userId, session.authKey, scope,
-            recoveryCursor ?: if (scope == ClosedRequestsSyncScope.Monthly) previous.monthlyCursor else previous.wideCursor,
+            since,
             knownVersions) { progress ->
             progress.changes.forEach { change ->
                 if (pending[change.sysId]?.cursor?.let { it >= change.cursor } != true) pending[change.sysId] = change

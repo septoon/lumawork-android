@@ -86,6 +86,7 @@ fun ClosedRequestsContent(
     isLoading: Boolean,
     hasArchive: Boolean,
     offline: Boolean,
+    authorized: Boolean,
     onOpenRequest: (SimpleOneRequest) -> Unit,
     onOpenTerminal: (String) -> Unit,
     modifier: Modifier = Modifier,
@@ -109,7 +110,7 @@ fun ClosedRequestsContent(
     val groups = visible.groupBy { it.dayKey }
     val listState = rememberLazyListState()
     var showPeriodPicker by remember { mutableStateOf(false) }
-    LaunchedEffect(query, startDay, endDay, prepared) { page = 1; listState.scrollToItem(0) }
+    LaunchedEffect(query, startDay, endDay) { page = 1; listState.scrollToItem(0) }
     LaunchedEffect(safePage) { listState.scrollToItem(0) }
     LazyColumn(
         state = listState, modifier = modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = AppContentHorizontalPadding, vertical = 16.dp),
@@ -142,8 +143,8 @@ fun ClosedRequestsContent(
                 }
             }
         }
-        if (offline && hasArchive) item(key = "closed-offline") {
-            Text("Сохранённый архив — войдите в SimpleOne для обновления",
+        if ((offline || !authorized) && hasArchive) item(key = "closed-offline") {
+            Text(if (offline) "Сохранённый архив. Нет подключения к интернету." else "Сохранённый архив. Войдите в SimpleOne для обновления.",
                 color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         }
         if (filtered.isEmpty()) item(key = "closed-empty") {
@@ -151,7 +152,8 @@ fun ClosedRequestsContent(
                 Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (isLoading && !hasArchive) RequestLoadingTitle(true, text = "Обновляю список заявок")
                     else Text(when {
-                        !hasArchive && offline -> "Войдите в SimpleOne, чтобы загрузить архив."
+                        !hasArchive && offline -> "Для загрузки архива нужно подключение к интернету."
+                        !hasArchive && !authorized -> "Войдите в SimpleOne, чтобы загрузить архив."
                         query.isNotBlank() -> "Ничего не найдено"
                         else -> "За выбранную дату заявок нет"
                     }, fontWeight = FontWeight.SemiBold)

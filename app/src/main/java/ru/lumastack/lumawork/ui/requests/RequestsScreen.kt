@@ -49,6 +49,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -63,11 +64,9 @@ import androidx.compose.ui.unit.sp
 import ru.lumastack.lumawork.R
 import ru.lumastack.lumawork.domain.simpleone.ActiveRequestsSortOrder
 import ru.lumastack.lumawork.domain.simpleone.ActiveRequestsStatusFilter
-import ru.lumastack.lumawork.domain.simpleone.ClosedArchiveSource
 import ru.lumastack.lumawork.domain.simpleone.RequestsMode
 import ru.lumastack.lumawork.domain.simpleone.SimpleOneRequest
 import ru.lumastack.lumawork.domain.simpleone.filterActiveRequests
-import ru.lumastack.lumawork.domain.simpleone.filterClosedRequests
 import ru.lumastack.lumawork.ui.adaptive.AppWidthClass
 import ru.lumastack.lumawork.ui.simpleone.SimpleOneUiState
 import ru.lumastack.lumawork.ui.theme.AppButton
@@ -91,6 +90,7 @@ data class RequestsActions(
     val onInitialLoad: () -> Unit = {},
     val onDismissConnection: () -> Unit = {},
     val onRefreshClosed: () -> Unit = {},
+    val onRefreshWholeArchive: () -> Unit = {},
     val onImportArchive: (ByteArray) -> Unit = {},
     val onExportArchive: suspend () -> ByteArray = { byteArrayOf() },
     val onCleanupArchive: (ru.lumastack.lumawork.domain.requests.ClosedRequestsPeriod?) -> Unit = {},
@@ -123,11 +123,16 @@ fun RequestsScreen(
         if (state.mode == RequestsMode.Closed) {
             savedLists.SaveableStateProvider("closed") {
             val refreshState = rememberPullToRefreshState()
-            PullToRefreshBox(isRefreshing = state.isClosedLoading, state = refreshState, onRefresh = {
-                if (!state.isOffline && state.isAuthorized && !state.isClosedLoading && !state.isRestoringClosedArchive) actions.onRefreshClosed()
+            var manualRefresh by remember { mutableStateOf(false) }
+            LaunchedEffect(state.isClosedLoading) { if (!state.isClosedLoading) manualRefresh = false }
+            PullToRefreshBox(isRefreshing = manualRefresh && state.isClosedLoading, state = refreshState, onRefresh = {
+                if (!state.isOffline && state.isAuthorized && !state.isClosedLoading && !state.isRestoringClosedArchive) {
+                    manualRefresh = true
+                    actions.onRefreshClosed()
+                }
             }) {
                 ClosedRequestsContent(state.closedArchiveItems, state.searchQuery, actions.onSearchQueryChange,
-                    state.isClosedLoading || state.isRestoringClosedArchive, state.hasLoadedClosedArchive, state.isOffline || !state.isAuthorized,
+                    state.isClosedLoading || state.isRestoringClosedArchive, state.hasLoadedClosedArchive, state.isOffline, state.isAuthorized,
                     actions.onOpenRequest, onOpenTerminal, personalComment = personalComment, widthClass = listWidthClass)
             }
             }
@@ -161,7 +166,7 @@ private fun RequestsListContent(
         AppWidthClass.Medium -> 2
         AppWidthClass.Expanded -> 2
     }
-    val activeRequests = remember(
+    val visibleRequests = remember(
         state.activeRequests,
         state.searchQuery,
         state.statusFilter,
@@ -174,20 +179,20 @@ private fun RequestsListContent(
             sortOrder = state.sortOrder,
         )
     }
-    val closedRequests = remember(state.closedArchive.requests, state.searchQuery) {
-        filterClosedRequests(state.closedArchive.requests, state.searchQuery)
-    }
-    val visibleRequests = if (state.mode == RequestsMode.Active) activeRequests else closedRequests
+    var manualRefresh by remember { mutableStateOf(false) }
+    LaunchedEffect(state.isRefreshingActive) { if (!state.isRefreshingActive) manualRefresh = false }
 
     PullToRefreshBox(
-        isRefreshing = state.isAuthorized &&
-            (if (state.mode == RequestsMode.Active) state.isRefreshingActive else state.isClosedLoading),
+        isRefreshing = manualRefresh && state.isAuthorized && state.isRefreshingActive,
         onRefresh = {
-            if (state.isAuthorized && !state.isOffline && !state.isRefreshingActive) actions.onRefreshActive()
+            if (state.isAuthorized && !state.isOffline && !state.isRefreshingActive) {
+                manualRefresh = true
+                actions.onRefreshActive()
+            }
         },
         modifier = Modifier.widthIn(max = 1120.dp).fillMaxSize(),
     ) {
-        if (state.mode == RequestsMode.Active && state.isAuthorized && !state.isRefreshingActive && visibleRequests.isEmpty()) {
+        if (state.isAuthorized && !state.isRefreshingActive && visibleRequests.isEmpty()) {
             Column(Modifier.fillMaxSize().padding(horizontal = AppContentHorizontalPadding, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 RequestsSearchAndFilters(state = state, count = 0, actions = actions)
                 if (state.snapshot.updatedAtEpochMillis == null && !state.isOffline) {
@@ -213,12 +218,6 @@ private fun RequestsListContent(
 
             item(key = "search-and-filters", span = { GridItemSpan(maxLineSpan) }) {
                 RequestsSearchAndFilters(state = state, count = visibleRequests.size, actions = actions)
-            }
-
-            if (state.mode == RequestsMode.Closed) {
-                item(key = "heading", span = { GridItemSpan(maxLineSpan) }) {
-                    RequestsHeading(state = state, count = visibleRequests.size)
-                }
             }
 
             if (visibleRequests.isEmpty()) {
@@ -322,45 +321,11 @@ private fun RequestsSearchAndFilters(
 }
 
 @Composable
-private fun RequestsHeading(state: SimpleOneUiState, count: Int) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.Bottom,
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.weight(1f)) {
-            Text(
-                text = if (state.mode == RequestsMode.Active) "Активные заявки" else "Закрытый архив SimpleOne",
-                style = MaterialTheme.typography.headlineSmall,
-            )
-            Text(
-                text = when {
-                    state.mode == RequestsMode.Closed && state.isClosedLoading && !state.hasLoadedClosedArchive -> "Загружаем архив…"
-                    state.mode == RequestsMode.Closed && state.closedArchive.source != ClosedArchiveSource.Xlsx && state.closedArchive.isComplete ->
-                        "Найдено: $count · Некоторые сведения недоступны"
-                    state.mode == RequestsMode.Closed && !state.isAuthorized && state.closedArchive.requests.isNotEmpty() -> "Войдите, чтобы обновить архив"
-                    !state.isAuthorized && state.activeRequests.isNotEmpty() -> "Сохранённые данные — войдите для обновления"
-                    else -> "Найдено: $count"
-                },
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.bodyMedium,
-            )
-        }
-        if (state.mode == RequestsMode.Closed && state.isClosedLoading) {
-            CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
-        }
-    }
-}
-
-@Composable
 private fun EmptyRequestsCard(state: SimpleOneUiState) {
     AppCard(
     ) {
         Text(
             text = when {
-                state.mode == RequestsMode.Closed && state.isClosedLoading -> "Загружаем архив…"
-                state.mode == RequestsMode.Closed && !state.isAuthorized -> "Войдите в SimpleOne, чтобы загрузить архив."
-                state.mode == RequestsMode.Closed -> "Закрытых заявок по поиску нет."
                 state.isAuthorized && !state.isLoading -> "Активных заявок нет"
                 !state.isAuthorized -> "После входа здесь появятся активные заявки."
                 else -> "Загружаю заявки…"

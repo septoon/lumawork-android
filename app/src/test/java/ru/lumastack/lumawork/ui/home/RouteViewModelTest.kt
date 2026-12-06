@@ -49,6 +49,24 @@ class RouteViewModelTest {
     @Before fun setUp() { Dispatchers.setMain(dispatcher) }
     @After fun tearDown() { Dispatchers.resetMain() }
 
+    @Test fun `saved route is visible while the server is slow and after it becomes unreachable`() = runTest(dispatcher) {
+        val saved = defaultRouteDay(today.toString(), settings).copy(distanceKm = 42)
+        cache.save(session.user.id, saved)
+        val exclusions = CompletableDeferred<Set<String>>()
+        api.exclusionsGate = exclusions
+        val model = RouteViewModel(RouteRepository(api, cache), session, false, today)
+
+        runCurrent()
+        assertEquals(saved.distanceKm, model.state.value.record.distanceKm)
+        assertTrue(model.state.value.isRefreshing)
+
+        exclusions.completeExceptionally(java.io.IOException("offline"))
+        api.responseFor(today).completeExceptionally(java.io.IOException("offline"))
+        advanceUntilIdle()
+        assertEquals(saved.distanceKm, model.state.value.record.distanceKm)
+        assertFalse(model.state.value.isRefreshing)
+    }
+
     @Test fun `new day starts at previous working day finish across a month and blank days`() = runTest(dispatcher) {
         cache.days["2026-09-30"] = previousRoute("2026-09-30", "Дом")
         cache.days["2026-10-15"] = defaultRouteDay("2026-10-15", settings)
@@ -601,7 +619,8 @@ private class DeferredRouteApi : RouteApi {
     var suggestedValue: Int? = null
     override suspend fun suggestedOdometer(token: String, month: String): Int? = suggestedValue
     val deleted = mutableListOf<String>()
-    override suspend fun excludedDates(token: String) = deleted.toSet()
+    var exclusionsGate: CompletableDeferred<Set<String>>? = null
+    override suspend fun excludedDates(token: String) = exclusionsGate?.await() ?: deleted.toSet()
     var deleteFailure: Exception? = null
     override suspend fun deleteDay(token: String, date: String) { deleteFailure?.let { throw it }; deleted += date }
     override suspend fun deleteRoute(token: String, date: String, workType: RouteWorkType) { deleteFailure?.let { throw it }; deleted += workType.exclusionKey(date) }

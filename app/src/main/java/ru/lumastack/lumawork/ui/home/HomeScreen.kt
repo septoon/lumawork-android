@@ -62,13 +62,11 @@ import java.time.ZoneOffset
 import kotlinx.coroutines.delay
 import ru.lumastack.lumawork.data.fuel.FuelRepository
 import ru.lumastack.lumawork.data.route.RouteRepository
-import ru.lumastack.lumawork.data.simpleone.SimpleOneRepository
 import ru.lumastack.lumawork.domain.model.AppSession
 import ru.lumastack.lumawork.domain.route.RouteWorkType
 import ru.lumastack.lumawork.domain.route.makeYandexRouteUrl
 import ru.lumastack.lumawork.domain.simpleone.RequestsMode
 import ru.lumastack.lumawork.domain.simpleone.SimpleOneRequest
-import ru.lumastack.lumawork.domain.simpleone.ClosedSimpleOneArchive
 import ru.lumastack.lumawork.ui.adaptive.AppWidthClass
 import ru.lumastack.lumawork.ui.requests.RequestsActions
 import ru.lumastack.lumawork.ui.requests.SimpleOneRequestDetailContent
@@ -92,16 +90,18 @@ fun HomeScreen(
     onOpenDestination: (AppDestination) -> Unit,
     onRefreshRequests: () -> Unit,
     fuelRepository: FuelRepository,
-    simpleOneRepository: SimpleOneRepository,
     requestsActions: RequestsActions,
     modifier: Modifier = Modifier,
 ) {
     var selectedDate by rememberSaveable(session.user.id) { mutableStateOf(LocalDate.now().toString()) }
     val model: RouteViewModel = viewModel(
-        key = "route-${session.user.id}-${session.token.hashCode()}-$isOffline",
+        key = "route-${session.user.id}-${session.token.hashCode()}",
         factory = RouteViewModel.factory(routeRepository, session, isOffline, LocalDate.parse(selectedDate)),
     )
     val state by model.state.collectAsStateWithLifecycle()
+    LaunchedEffect(model, isOffline) { model.updateOffline(isOffline) }
+    var manualRefresh by remember(model) { mutableStateOf(false) }
+    LaunchedEffect(state.isRefreshing) { if (!state.isRefreshing) manualRefresh = false }
     LaunchedEffect(model) { model.selectDate(LocalDate.parse(selectedDate)) }
     LaunchedEffect(model, session.user.profile) { model.updateSettings(ru.lumastack.lumawork.domain.route.RouteSettings.from(session.user.profile)) }
     val background = appScreenBackground()
@@ -116,11 +116,7 @@ fun HomeScreen(
     var detailOpen by rememberSaveable { mutableStateOf(false) }
     var routeUrl by rememberSaveable { mutableStateOf<String?>(null) }
     var mapError by remember { mutableStateOf<String?>(null) }
-    var cachedClosed by remember(session.user.id) { mutableStateOf<ClosedSimpleOneArchive?>(null) }
-    LaunchedEffect(session.user.id) {
-        cachedClosed = simpleOneRepository.readClosedArchive(session.user.id)
-    }
-    val closedForImport = if (simpleOneState.hasLoadedClosedArchive) simpleOneState.closedArchive else cachedClosed
+    val closedForImport = simpleOneState.closedArchive.takeIf { simpleOneState.hasLoadedClosedArchive }
     LaunchedEffect(state.record.date, state.record.workType, state.isDeletingArchivedDay,
         state.isRefreshing, archiveOpen, closedForImport, simpleOneState.isClosedLoading) {
         // An early checkpoint may contain only part of the selected day's requests.
@@ -173,9 +169,9 @@ fun HomeScreen(
     Box(modifier.fillMaxSize().background(background), contentAlignment = Alignment.TopCenter) {
         Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
             AppRefreshContainer(Modifier.weight(1f).widthIn(max = if (tablet) 1200.dp else maxContentWidth).fillMaxWidth(),
-                isRefreshing = state.isRefreshing || simpleOneState.isLoading,
+                isRefreshing = manualRefresh && state.isRefreshing,
                 enabled = !state.isSending,
-                onRefresh = { model.refresh(); onRefreshRequests(); archiveRefreshRevision++ }) {
+                onRefresh = { manualRefresh = true; model.refresh(); onRefreshRequests(); archiveRefreshRevision++ }) {
                 if (tablet) {
                     Column(Modifier.fillMaxSize().padding(horizontal = AppContentHorizontalPadding, vertical = 20.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
                         dayCard()

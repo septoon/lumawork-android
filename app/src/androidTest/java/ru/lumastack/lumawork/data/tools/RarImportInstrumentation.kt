@@ -24,6 +24,8 @@
  */
 package ru.lumastack.lumawork.data.tools
 
+import ru.lumastack.lumawork.ui.shell.runStartupDrawerCheck
+
 import android.app.Instrumentation
 import android.os.Bundle
 import android.util.Base64
@@ -43,6 +45,10 @@ class RarImportInstrumentation : Instrumentation() {
     private var arguments: Bundle? = null
     override fun onCreate(arguments: Bundle?) { this.arguments = arguments; super.onCreate(arguments); start() }
     override fun onStart() {
+        if (arguments?.getString("scenario") == "startup-drawer") {
+            runStartupDrawerCheck()
+            return
+        }
         val directory = File(targetContext.cacheDir, "rar-test-${System.nanoTime()}").apply { mkdirs() }
         try {
             arguments?.getString("archivePath")?.let { path ->
