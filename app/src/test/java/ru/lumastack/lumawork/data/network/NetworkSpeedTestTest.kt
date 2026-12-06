@@ -1,12 +1,74 @@
 package ru.lumastack.lumawork.data.network
 
+import com.sun.net.httpserver.HttpServer
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.Executors
+import javax.net.SocketFactory
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NetworkSpeedTestTest {
+    @Test
+    fun downloadAndBothUploadsCompleteAndCloseSocketsInTheBackground() = runBlocking {
+        val uploads = ConcurrentLinkedQueue<Pair<String?, Int>>()
+        val closedOn = CompletableDeferred<Thread>()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val executor = Executors.newFixedThreadPool(2)
+        val client = OkHttpClient.Builder()
+            .socketFactory(TrackingSocketFactory(closedOn))
+            .speedTestTiming()
+            .build()
+        server.executor = executor
+        server.createContext("/speed/latency") { exchange ->
+            exchange.use { it.sendResponseHeaders(204, -1) }
+        }
+        server.createContext("/speed/download") { exchange ->
+            exchange.use {
+                it.sendResponseHeaders(200, 4_000_000)
+                it.responseBody.write(ByteArray(4_000_000))
+            }
+        }
+        server.createContext("/speed/upload") { exchange ->
+            exchange.use {
+                val count = it.requestBody.transferTo(java.io.OutputStream.nullOutputStream()).toInt()
+                uploads.add(it.requestHeaders.getFirst("Content-Length") to count)
+                it.sendResponseHeaders(204, -1)
+            }
+        }
+        server.start()
+        try {
+            val result = NetworkSpeedTest(null).perform(
+                client, "http://127.0.0.1:${server.address.port}/speed".toHttpUrl(), "fixture-session",
+            ) {}
+            assertEquals(listOf("2000000" to 2_000_000, "2000000" to 2_000_000), uploads.toList())
+            assertTrue(requireNotNull(result.downloadMbps) > 0)
+            assertTrue(requireNotNull(result.uploadMbps) > 0)
+            assertTrue(client.connectionPool.idleConnectionCount() > 0)
+
+            val caller = Thread.currentThread()
+            closeSpeedTestClient(client)
+            assertNotSame(caller, withTimeout(5_000) { closedOn.await() })
+            assertEquals(0, client.connectionPool.connectionCount())
+        } finally {
+            closeSpeedTestClient(client)
+            server.stop(0)
+            executor.shutdownNow()
+            client.dispatcher.executorService.shutdown()
+        }
+    }
+
     @Test
     fun endpointNeedsExplicitHttpsWithoutCredentialsOrQuery() {
         assertNull(speedTestEndpoint(""))
@@ -46,6 +108,21 @@ class NetworkSpeedTestTest {
     }
 
     @Test
+    fun uploadFailureKeepsTheHttpStatusForDiagnostics() {
+        val rejected = assertThrows(SpeedTestException::class.java) {
+            requireSpeedResponse(SpeedPhase.Upload, 413, 0, 2_000_000)
+        }
+        assertEquals(SpeedFailure.InvalidResponse, rejected.reason)
+        assertEquals(413, rejected.httpStatus)
+
+        val limited = assertThrows(SpeedTestException::class.java) {
+            requireSpeedResponse(SpeedPhase.Upload, 429, 0, 2_000_000)
+        }
+        assertEquals(SpeedFailure.RateLimited, limited.reason)
+        assertEquals(429, limited.httpStatus)
+    }
+
+    @Test
     fun twoParallelTransfersUseTheirCombinedTimeWindow() {
         val samples = listOf(SpeedSample(100L, 1_000_000_100L), SpeedSample(100_000_100L, 2_000_000_100L))
         assertEquals(32.0, speedRate(8_000_000, samples), 0.0001)
@@ -69,5 +146,21 @@ class NetworkSpeedTestTest {
 
     private fun assertFailure(expected: SpeedFailure, action: () -> Unit) {
         assertEquals(expected, assertThrows(SpeedTestException::class.java) { action() }.reason)
+    }
+
+    private class TrackingSocketFactory(private val closedOn: CompletableDeferred<Thread>) : SocketFactory() {
+        override fun createSocket(): Socket = object : Socket() {
+            override fun close() {
+                closedOn.complete(Thread.currentThread())
+                super.close()
+            }
+        }
+
+        override fun createSocket(host: String, port: Int) = Socket(host, port)
+        override fun createSocket(host: String, port: Int, localHost: InetAddress, localPort: Int) =
+            Socket(host, port, localHost, localPort)
+        override fun createSocket(host: InetAddress, port: Int) = Socket(host, port)
+        override fun createSocket(host: InetAddress, port: Int, localHost: InetAddress, localPort: Int) =
+            Socket(host, port, localHost, localPort)
     }
 }

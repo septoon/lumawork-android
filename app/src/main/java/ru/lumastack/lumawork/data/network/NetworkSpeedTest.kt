@@ -4,17 +4,21 @@ import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.util.Log
 import java.io.IOException
 import java.net.Proxy
 import java.net.SocketTimeoutException
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import okhttp3.Call
 import okhttp3.Callback
@@ -34,7 +38,7 @@ internal enum class SpeedFailure {
     RouteChanged, NoConnection, Timeout, Unauthorized, RateLimited, InvalidResponse,
 }
 
-internal class SpeedTestException(val reason: SpeedFailure) : IOException()
+internal class SpeedTestException(val reason: SpeedFailure, val httpStatus: Int? = null) : IOException()
 
 internal data class SpeedProgress(
     val phase: SpeedPhase? = null,
@@ -49,6 +53,15 @@ internal data class SpeedProgress(
 
 internal fun speedTestEndpoint(address: String): HttpUrl? = address.trim().toHttpUrlOrNull()?.takeIf {
     it.isHttps && it.username.isEmpty() && it.password.isEmpty() && it.query == null && it.fragment == null
+}
+
+internal fun OkHttpClient.Builder.speedTestTiming(): OkHttpClient.Builder =
+    eventListenerFactory { call -> call.request().tag(SpeedTiming::class.java) ?: EventListener.NONE }
+
+internal suspend fun closeSpeedTestClient(client: OkHttpClient) = withContext(NonCancellable + Dispatchers.IO) {
+    // Closing a pooled TLS connection can write to the socket.
+    client.dispatcher.cancelAll()
+    client.connectionPool.evictAll()
 }
 
 internal fun speedTestRequest(
@@ -69,12 +82,12 @@ internal fun speedTestRequest(
 
 internal fun requireSpeedResponse(phase: SpeedPhase, status: Int, contentLength: Long, bytes: Int) {
     when (status) {
-        401, 403 -> throw SpeedTestException(SpeedFailure.Unauthorized)
-        429, 503 -> throw SpeedTestException(SpeedFailure.RateLimited)
+        401, 403 -> throw SpeedTestException(SpeedFailure.Unauthorized, status)
+        429, 503 -> throw SpeedTestException(SpeedFailure.RateLimited, status)
     }
     val expected = if (phase == SpeedPhase.Download) 200 else 204
     if (status != expected || (phase == SpeedPhase.Download && contentLength != bytes.toLong())) {
-        throw SpeedTestException(SpeedFailure.InvalidResponse)
+        throw SpeedTestException(SpeedFailure.InvalidResponse, status)
     }
 }
 
@@ -133,10 +146,16 @@ internal class NetworkSpeedTest(private val manager: ConnectivityManager?) {
             .readTimeout(8, TimeUnit.SECONDS)
             .writeTimeout(8, TimeUnit.SECONDS)
             .callTimeout(12, TimeUnit.SECONDS)
-            .eventListenerFactory { call -> call.request().tag(SpeedTiming::class.java) ?: EventListener.NONE }
+            .speedTestTiming()
             .build()
+        var phase = SpeedPhase.Latency
         val run = async(start = CoroutineStart.LAZY) {
-            withTimeout(30_000) { perform(client, endpoint, token, onProgress) }
+            withTimeout(30_000) {
+                perform(client, endpoint, token) { progress ->
+                    if (progress.liveMbps == null) phase = requireNotNull(progress.phase)
+                    onProgress(progress)
+                }
+            }
         }
         val observer = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(current: Network) {
@@ -174,24 +193,24 @@ internal class NetworkSpeedTest(private val manager: ConnectivityManager?) {
             }
             result
         } catch (_: RouteChanged) {
-            throw SpeedTestException(SpeedFailure.RouteChanged)
-        } catch (_: TimeoutCancellationException) {
-            throw SpeedTestException(SpeedFailure.Timeout)
-        } catch (_: SocketTimeoutException) {
-            throw SpeedTestException(SpeedFailure.Timeout)
+            throw reportSpeedFailure(phase, SpeedTestException(SpeedFailure.RouteChanged))
+        } catch (error: TimeoutCancellationException) {
+            throw reportSpeedFailure(phase, SpeedTestException(SpeedFailure.Timeout), error)
+        } catch (error: SocketTimeoutException) {
+            throw reportSpeedFailure(phase, SpeedTestException(SpeedFailure.Timeout), error)
         } catch (failure: SpeedTestException) {
-            throw failure
-        } catch (_: IOException) {
-            throw SpeedTestException(if (networks.activeNetwork == network) SpeedFailure.NoConnection else SpeedFailure.RouteChanged)
+            throw reportSpeedFailure(phase, failure)
+        } catch (error: IOException) {
+            val reason = if (networks.activeNetwork == network) SpeedFailure.NoConnection else SpeedFailure.RouteChanged
+            throw reportSpeedFailure(phase, SpeedTestException(reason), error)
         } finally {
             run.cancel()
             if (registered) runCatching { networks.unregisterNetworkCallback(observer) }
-            client.dispatcher.cancelAll()
-            client.connectionPool.evictAll()
+            closeSpeedTestClient(client)
         }
     }
 
-    private suspend fun perform(
+    internal suspend fun perform(
         client: OkHttpClient,
         endpoint: HttpUrl,
         token: String,
@@ -272,6 +291,13 @@ internal class NetworkSpeedTest(private val manager: ConnectivityManager?) {
     }
 
     private class RouteChanged : CancellationException()
+}
+
+private fun reportSpeedFailure(phase: SpeedPhase, failure: SpeedTestException, error: Exception? = null): SpeedTestException {
+    val status = failure.httpStatus?.let { " http=$it" }.orEmpty()
+    val kind = error?.let { " exception=${it.javaClass.simpleName}" }.orEmpty()
+    Log.w("NetworkSpeedTest", "phase=$phase reason=${failure.reason}$status$kind")
+    return failure
 }
 
 private class SpeedTiming : EventListener() {

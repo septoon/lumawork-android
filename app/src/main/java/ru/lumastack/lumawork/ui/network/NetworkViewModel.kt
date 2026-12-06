@@ -3,6 +3,7 @@ package ru.lumastack.lumawork.ui.network
 import android.app.Application
 import android.content.Context
 import android.net.ConnectivityManager
+import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
@@ -79,7 +80,8 @@ internal class NetworkViewModel(application: Application) : AndroidViewModel(app
                     if (failure.reason == SpeedFailure.RouteChanged) SpeedProgress(failure = failure.reason)
                     else current.copy(phase = null, liveMbps = null, failure = failure.reason)
                 }
-            } catch (_: Exception) {
+            } catch (error: Exception) {
+                Log.w("NetworkSpeedTest", "phase=${mutableSpeed.value.phase} unexpected=${error.javaClass.name}")
                 mutableSpeed.update { it.copy(phase = null, liveMbps = null, failure = SpeedFailure.NoConnection) }
             }
         }
