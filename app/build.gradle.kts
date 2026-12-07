@@ -140,6 +140,7 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.okhttp)
+    implementation(libs.androidx.browser)
     implementation(libs.zxing.embedded)
     implementation(libs.zxing.core)
     implementation(libs.libarchive)

@@ -3,6 +3,7 @@ package ru.lumastack.lumawork.ui.fuel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import java.time.Year
 import java.time.YearMonth
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -27,7 +28,7 @@ import ru.lumastack.lumawork.domain.model.AppSession
 
 data class FuelUiState(
     val snapshot: FuelSnapshot = FuelSnapshot(),
-    val selectedYear: String? = null,
+    val selectedYear: String = Year.now().toString(),
     val expandedMonthKey: String? = null,
     val editorDraft: FuelDraft? = null,
     val editingRecordId: String? = null,
@@ -41,7 +42,7 @@ data class FuelUiState(
     val notice: String? = null,
 ) {
     val summary: FuelSummary get() = FuelSummaryCalculator.build(currentRecords)
-    val years: List<String> get() = FuelSummaryCalculator.years(summary)
+    val years: List<String> get() = (FuelSummaryCalculator.years(summary) + Year.now().toString()).distinct().sortedDescending()
     val visibleMonths get() = FuelSummaryCalculator.months(summary, selectedYear)
     val currentRecords: List<FuelRecord> get() = snapshot.records.filter(FuelArchivePolicy::isCurrent)
     val archivedCount: Int get() = snapshot.records.count(FuelArchivePolicy::isArchived)
@@ -66,7 +67,7 @@ class FuelViewModel(
             val cached = try { repository.read(session.user.id) } catch (error: CancellationException) { throw error } catch (_: Exception) { null }
             applySnapshot(cached ?: FuelSnapshot())
             syncRouteMileage(allowRemote = false)
-            if (!startOffline) refreshCurrent(showError = cached == null)
+            if (!startOffline) refreshCurrent(showError = true)
         }
     }
 
@@ -83,7 +84,7 @@ class FuelViewModel(
         loadJob = viewModelScope.launch { refreshCurrent(showError = true) }
     }
 
-    fun selectYear(year: String) { mutableState.update { it.copy(selectedYear = year) } }
+    fun selectYear(year: String) { mutableState.update { it.copy(selectedYear = year, expandedMonthKey = null) } }
     fun toggleMonth(monthKey: String) {
         mutableState.update { it.copy(expandedMonthKey = if (it.expandedMonthKey == monthKey) null else monthKey) }
     }
@@ -176,8 +177,7 @@ class FuelViewModel(
     private fun applySnapshot(snapshot: FuelSnapshot) {
         mutableState.update { current ->
             val summary = FuelSummaryCalculator.build(snapshot.records.filter(FuelArchivePolicy::isCurrent))
-            val years = FuelSummaryCalculator.years(summary)
-            current.copy(snapshot = snapshot, selectedYear = current.selectedYear?.takeIf { it in years } ?: years.firstOrNull(),
+            current.copy(snapshot = snapshot,
                 expandedMonthKey = current.expandedMonthKey?.takeIf { key -> summary.monthly.any { it.key == key } })
         }
     }

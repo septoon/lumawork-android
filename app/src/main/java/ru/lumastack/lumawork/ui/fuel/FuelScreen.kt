@@ -1,10 +1,13 @@
 package ru.lumastack.lumawork.ui.fuel
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
+import androidx.browser.customtabs.CustomTabsIntent
 import ru.lumastack.lumawork.ui.theme.AppContentHorizontalPadding
 import ru.lumastack.lumawork.ui.theme.AppRefreshContainer
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,8 +21,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -45,6 +49,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import kotlinx.coroutines.delay
 import ru.lumastack.lumawork.BuildConfig
@@ -54,6 +60,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import java.text.NumberFormat
@@ -69,10 +76,9 @@ import ru.lumastack.lumawork.domain.fuel.FuelSummaryMonth
 import ru.lumastack.lumawork.domain.model.AppSession
 import ru.lumastack.lumawork.ui.adaptive.AppWidthClass
 import ru.lumastack.lumawork.ui.theme.appScreenBackground
-import ru.lumastack.lumawork.ui.theme.AppButton
 import ru.lumastack.lumawork.ui.theme.AppCard
-import ru.lumastack.lumawork.ui.theme.AppOutlinedButton
 import ru.lumastack.lumawork.ui.theme.AppPanel
+import ru.lumastack.lumawork.ui.shell.AppHeaderActions
 
 @Composable
 fun FuelRoute(
@@ -83,20 +89,44 @@ fun FuelRoute(
     widthClass: AppWidthClass,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
+    var mapOpenError by remember { mutableStateOf(false) }
     val fuelViewModel: FuelViewModel = viewModel(
         key = "fuel-${session.user.id}-${session.token.hashCode()}-$startOffline",
         factory = FuelViewModel.factory(repository, routeRepository, session, startOffline),
     )
     val state by fuelViewModel.state.collectAsStateWithLifecycle()
     LaunchedEffect(fuelViewModel) { fuelViewModel.reloadCached() }
-    LaunchedEffect(state.notice, state.errorMessage) {
-        if (state.notice != null || state.errorMessage != null) { delay(5000); fuelViewModel.dismissMessages() }
+    LaunchedEffect(state.notice) {
+        if (state.notice != null) { delay(5000); fuelViewModel.dismissMessages() }
     }
     var archiveOpen by rememberSaveable(session.user.id) { mutableStateOf(false) }
     var analyticsOpen by rememberSaveable(session.user.id) { mutableStateOf(false) }
     var importOpen by rememberSaveable(session.user.id) { mutableStateOf(false) }
     val archiveAvailable = FuelArchivePolicy.isAvailable(session.user.email, BuildConfig.FUEL_ARCHIVE_OWNER_EMAIL)
     FuelReceiptsHost(session, startOffline) { receipts, receiptsLoading, onOpenReceipts ->
+        val availableYears = (state.years + receipts.map { it.month.take(4) } + state.selectedYear)
+            .distinct().sortedDescending()
+        AppHeaderActions(title = {
+            FuelYearSelector(state.selectedYear, availableYears, fuelViewModel::selectYear)
+        }) {
+            IconButton(onClick = {
+                val url = Uri.parse("https://toplivo.rk.gov.ru/")
+                mapOpenError = try {
+                    CustomTabsIntent.Builder().setShowTitle(true).build().launchUrl(context, url)
+                    false
+                } catch (_: ActivityNotFoundException) {
+                    try {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, url))
+                        false
+                    } catch (_: ActivityNotFoundException) {
+                        true
+                    }
+                }
+            }) { Icon(painterResource(android.R.drawable.ic_dialog_map), contentDescription = "Официальная карта топлива") }
+            FuelHeaderActions(state, onAddAdjustment = fuelViewModel::addAdjustment,
+                onOpenImport = { importOpen = true })
+        }
         FuelScreen(
             state = state,
             receipts = receipts,
@@ -104,10 +134,7 @@ fun FuelRoute(
             onOpenReceipts = onOpenReceipts,
             widthClass = widthClass,
             onRefresh = fuelViewModel::refresh,
-            onSelectYear = fuelViewModel::selectYear,
             onToggleMonth = fuelViewModel::toggleMonth,
-            onAddFuel = fuelViewModel::addFuel,
-            onAddAdjustment = fuelViewModel::addAdjustment,
             onEdit = fuelViewModel::edit,
             onUpdateDraft = fuelViewModel::updateDraft,
             onCloseEditor = fuelViewModel::closeEditor,
@@ -118,7 +145,6 @@ fun FuelRoute(
             archiveAvailable = archiveAvailable,
             onOpenArchive = { archiveOpen = true },
             onOpenAnalytics = { analyticsOpen = true },
-            onOpenImport = { importOpen = true },
             modifier = modifier,
         )
         if (analyticsOpen) Dialog(onDismissRequest = { analyticsOpen = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -130,6 +156,10 @@ fun FuelRoute(
         if (importOpen) Dialog(onDismissRequest = {}, properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnBackPress = false, dismissOnClickOutside = false)) {
             FuelImportScreen(session, startOffline, onDismiss = { importOpen = false }, onCommitted = { result -> importOpen = false; fuelViewModel.importsCommitted(result.notice) })
         }
+        if (mapOpenError) AlertDialog(onDismissRequest = { mapOpenError = false },
+            title = { Text("Не удалось открыть карту") },
+            text = { Text("Не найден браузер для открытия сайта.") },
+            confirmButton = { TextButton(onClick = { mapOpenError = false }) { Text("Понятно") } })
     }
     state.editorDraft?.let { draft ->
         FuelEditorDialog(draft, state.editingRecord != null, state.isSaving, state.editorErrorMessage,
@@ -150,10 +180,7 @@ private fun FuelScreen(
     onOpenReceipts: (String) -> Unit,
     widthClass: AppWidthClass,
     onRefresh: () -> Unit,
-    onSelectYear: (String) -> Unit,
     onToggleMonth: (String) -> Unit,
-    onAddFuel: () -> Unit,
-    onAddAdjustment: (FuelAdjustmentKind) -> Unit,
     onEdit: (FuelRecord) -> Unit,
     onUpdateDraft: (FuelDraft) -> Unit,
     onCloseEditor: () -> Unit,
@@ -164,7 +191,6 @@ private fun FuelScreen(
     archiveAvailable: Boolean,
     onOpenArchive: () -> Unit,
     onOpenAnalytics: () -> Unit,
-    onOpenImport: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val background = appScreenBackground()
@@ -176,7 +202,7 @@ private fun FuelScreen(
                 contentPadding = PaddingValues(horizontal = AppContentHorizontalPadding, vertical = 20.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                fuelHeader(state, onAddFuel, onAddAdjustment, onSelectYear, onOpenImport, onOpenAnalytics)
+                fuelHeader(state, onOpenAnalytics)
                 fuelMessages(state)
                 fuelMonths(state, onToggleMonth, onEdit, onRequestDelete, receipts, receiptsLoading, onOpenReceipts)
                 fuelReceiptOnlyMonthPanels(state, receipts, receiptsLoading, onOpenReceipts)
@@ -191,7 +217,7 @@ private fun FuelScreen(
                     Modifier.weight(0.42f).fillMaxHeight().widthIn(max = 470.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    fuelHeader(state, onAddFuel, onAddAdjustment, onSelectYear, onOpenImport, onOpenAnalytics)
+                    fuelHeader(state, onOpenAnalytics)
                     fuelMessages(state)
                     if (archiveAvailable) item(key = "archive") { ArchivePanel(state.archivedCount, onOpenArchive) }
                 }
@@ -220,29 +246,10 @@ private fun FuelScreen(
 
 private fun androidx.compose.foundation.lazy.LazyListScope.fuelHeader(
     state: FuelUiState,
-    onAddFuel: () -> Unit,
-    onAddAdjustment: (FuelAdjustmentKind) -> Unit,
-    onSelectYear: (String) -> Unit,
-    onOpenImport: () -> Unit,
     onOpenAnalytics: () -> Unit,
 ) {
     item(key = "balance") {
         FuelBalancePanel(state)
-    }
-    item(key = "actions") {
-        var menu by remember { mutableStateOf(false) }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            AppButton(onClick = onAddFuel, enabled = !state.isSaving && !state.isOffline, modifier = Modifier.weight(1f)) { Text("Добавить заправку") }
-            Box {
-                IconButton(onClick = { menu = true }, enabled = !state.isSaving && !state.isOffline) { Icon(Icons.Default.MoreVert, "Другие действия с топливом") }
-                DropdownMenu(menu, { menu = false }) {
-                    DropdownMenuItem(text = { Text("Добавить выплату") }, onClick = { menu = false; onAddAdjustment(FuelAdjustmentKind.CompensationPayment) })
-                    DropdownMenuItem(text = { Text("Добавить вычет долга") }, onClick = { menu = false; onAddAdjustment(FuelAdjustmentKind.DebtDeduction) })
-                    HorizontalDivider()
-                    DropdownMenuItem(text = { Text("Импортировать отчёты") }, onClick = { menu = false; onOpenImport() })
-                }
-            }
-        }
     }
     if (state.snapshot.records.isNotEmpty()) item(key = "analytics") {
         AppPanel(onClick = onOpenAnalytics, color = MaterialTheme.colorScheme.primaryContainer) {
@@ -252,18 +259,40 @@ private fun androidx.compose.foundation.lazy.LazyListScope.fuelHeader(
             }
         }
     }
-    if (state.years.isNotEmpty()) {
-        item(key = "years") {
-            Row(
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                state.years.forEach { year ->
-                    if (state.selectedYear == year) AppButton(onClick = { onSelectYear(year) }) { Text(year) }
-                    else AppOutlinedButton(onClick = { onSelectYear(year) }) { Text(year) }
-                }
+}
+
+@Composable
+private fun FuelYearSelector(selectedYear: String, years: List<String>, onSelectYear: (String) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        TextButton(onClick = { expanded = true }) {
+            Text(selectedYear, style = MaterialTheme.typography.titleLarge, maxLines = 1)
+            Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Выбрать год")
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            years.forEach { year ->
+                DropdownMenuItem(
+                    text = { Text(year, fontWeight = if (year == selectedYear) FontWeight.Bold else FontWeight.Normal) },
+                    onClick = { expanded = false; onSelectYear(year) },
+                )
             }
         }
+    }
+}
+
+@Composable
+private fun FuelHeaderActions(state: FuelUiState, onAddAdjustment: (FuelAdjustmentKind) -> Unit, onOpenImport: () -> Unit) {
+    var menu by remember { mutableStateOf(false) }
+    Box {
+            IconButton(onClick = { menu = true }, enabled = !state.isSaving && !state.isOffline) {
+                Icon(Icons.Default.MoreVert, "Другие действия с топливом")
+            }
+            DropdownMenu(menu, { menu = false }) {
+                DropdownMenuItem(text = { Text("Добавить выплату") }, onClick = { menu = false; onAddAdjustment(FuelAdjustmentKind.CompensationPayment) })
+                DropdownMenuItem(text = { Text("Добавить вычет долга") }, onClick = { menu = false; onAddAdjustment(FuelAdjustmentKind.DebtDeduction) })
+                HorizontalDivider()
+                DropdownMenuItem(text = { Text("Импортировать отчёты") }, onClick = { menu = false; onOpenImport() })
+            }
     }
 }
 
@@ -313,7 +342,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.fuelReceiptOnlyMonthP
     loading: Boolean,
     onOpen: (String) -> Unit,
 ) {
-    val months = fuelReceiptOnlyMonths(receipts, state.snapshot.records)
+    val months = fuelReceiptOnlyMonths(receipts, state.snapshot.records).filter { it.startsWith(state.selectedYear) }
     if (months.isEmpty()) return
     item(key = "receipt-only-title") {
         Text("Чеки без записей", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
@@ -343,15 +372,20 @@ private fun FuelBalancePanel(state: FuelUiState) {
             if (!state.summary.hasData) {
                 Text("Пока нет данных.", color = MaterialTheme.colorScheme.onSurfaceVariant)
             } else {
-                Text(
-                    when {
-                        totals.adjustedFuelDiff < 0 -> "Перерасход ${number(-totals.adjustedFuelDiff)} л"
-                        totals.adjustedFuelDiff > 0 -> "Остаток ${number(totals.adjustedFuelDiff)} л"
+                val headline = MaterialTheme.typography.headlineLarge
+                BasicText(
+                    text = when {
+                        totals.adjustedFuelDiff < 0 -> "Перерасход ${number(-totals.adjustedFuelDiff)}\u00A0л"
+                        totals.adjustedFuelDiff > 0 -> "Остаток ${number(totals.adjustedFuelDiff)}\u00A0л"
                         else -> "Баланс соблюдён"
                     },
-                    color = if (totals.adjustedFuelDiff < 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                    style = MaterialTheme.typography.headlineLarge,
-                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.fillMaxWidth(),
+                    style = headline.copy(
+                        color = if (totals.adjustedFuelDiff < 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Bold,
+                    ),
+                    maxLines = 1,
+                    autoSize = TextAutoSize.StepBased(minFontSize = 12.sp, maxFontSize = headline.fontSize),
                 )
                 Text(state.summary.explanation, color = MaterialTheme.colorScheme.onSurfaceVariant)
 

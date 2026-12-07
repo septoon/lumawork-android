@@ -1,5 +1,6 @@
 package ru.lumastack.lumawork.ui.fuel
 
+import java.time.Year
 import kotlinx.coroutines.*
 import kotlinx.coroutines.test.*
 import kotlinx.serialization.json.Json
@@ -37,8 +38,22 @@ class FuelStateTest {
     }
     @Test fun `cached years are selected offline and archive excluded from main summary`() = runTest(dispatcher) {
         val f = Fixture(true); advanceUntilIdle()
-        assertEquals("2026", f.vm.state.value.selectedYear)
+        assertEquals(Year.now().toString(), f.vm.state.value.selectedYear)
         assertEquals(100.0, f.vm.state.value.summary.totals.totalMileage, 0.0)
+    }
+    @Test fun `current year stays the default with records from another year`() = runTest(dispatcher) {
+        val currentYear = Year.now().value
+        val otherYear = maxOf(2026, currentYear) + 1
+        val f = Fixture(true)
+        f.cache.value = FuelSnapshot(listOf(record.copy(date = "$otherYear-10-01")))
+        advanceUntilIdle()
+        assertEquals(currentYear.toString(), f.vm.state.value.selectedYear)
+        assertTrue(f.vm.state.value.visibleMonths.isEmpty())
+        f.vm.selectYear(otherYear.toString())
+        f.vm.reloadCached()
+        advanceUntilIdle()
+        assertEquals(otherYear.toString(), f.vm.state.value.selectedYear)
+        assertEquals(listOf("$otherYear-10"), f.vm.state.value.visibleMonths.map { it.key })
     }
     @Test fun `local monthly marker does not suppress retry after failed remote sync`() = runTest(dispatcher) {
         val api = FakeFuelApi().apply { failNextWrite = true }

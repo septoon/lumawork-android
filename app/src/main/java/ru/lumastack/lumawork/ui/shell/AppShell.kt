@@ -545,7 +545,11 @@ private fun AppTopBar(
             }
         },
         actions = {
-            val actionSlot = if (destination == AppDestination.Wiki) Modifier.widthIn(min = 48.dp) else Modifier.width(48.dp)
+            val actionSlot = when (destination) {
+                AppDestination.Wiki -> Modifier.widthIn(min = 48.dp)
+                AppDestination.Fuel -> Modifier.width(96.dp) // Two 48 dp actions: map and overflow.
+                else -> Modifier.width(48.dp)
+            }
             Row(
                 actionSlot,
                 horizontalArrangement = Arrangement.Center,
