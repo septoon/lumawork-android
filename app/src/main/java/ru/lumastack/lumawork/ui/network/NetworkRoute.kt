@@ -1,10 +1,10 @@
 package ru.lumastack.lumawork.ui.network
 
+import android.content.pm.PackageManager
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,7 +21,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Refresh
@@ -38,6 +37,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -55,7 +55,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -66,22 +66,19 @@ import kotlinx.coroutines.launch
 import ru.lumastack.lumawork.BuildConfig
 import ru.lumastack.lumawork.R
 import ru.lumastack.lumawork.data.network.CheckResult
-import ru.lumastack.lumawork.data.network.EthernetInterface
 import ru.lumastack.lumawork.data.network.EthernetStatus
 import ru.lumastack.lumawork.data.network.NetworkSnapshot
 import ru.lumastack.lumawork.data.network.NetworkTransport
 import ru.lumastack.lumawork.data.network.ethernetDiagnostics
 import ru.lumastack.lumawork.data.network.speedTestEndpoint
 import ru.lumastack.lumawork.ui.adaptive.AppWidthClass
-import ru.lumastack.lumawork.ui.shell.AppHeaderActions
-import ru.lumastack.lumawork.ui.shell.AppHeaderBackHandler
+import ru.lumastack.lumawork.ui.shell.AppHeaderSegments
 import ru.lumastack.lumawork.ui.theme.AppCard
 import ru.lumastack.lumawork.ui.theme.AppContentHorizontalPadding
 
-private enum class NetworkTool(val title: String) {
-    Ethernet("Ethernet-модем"),
-    Connections("Диагностика подключений"),
-    Speed("Замер скорости"),
+private enum class NetworkSection(val title: String) {
+    Connection("Подключение"),
+    Tethering("Раздача"),
 }
 
 @Composable
@@ -90,108 +87,39 @@ internal fun NetworkRoute(widthClass: AppWidthClass, sessionToken: String?) {
     val context = LocalContext.current
     val settingsNotice = remember { SnackbarHostState() }
     val speedEndpoint = remember { speedTestEndpoint(BuildConfig.LUMAWORK_SPEED_TEST_URL) }
+    val hasWifi = remember(context) { context.packageManager.hasSystemFeature(PackageManager.FEATURE_WIFI) }
     val scope = rememberCoroutineScope()
-    val openSettings: () -> Unit = {
-        if (model.openSettings(context) == null) scope.launch {
-            settingsNotice.showSnackbar("Откройте настройки Android и найдите «Ethernet-модем».")
-        }
+    val openSettings: (String) -> Unit = { fallback ->
+        if (model.openSettings(context) == null) scope.launch { settingsNotice.showSnackbar(fallback) }
     }
     val ui by model.state.collectAsStateWithLifecycle()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    var selected by rememberSaveable { mutableStateOf<NetworkTool?>(null) }
-    val tool = selected
+    var section by rememberSaveable { mutableStateOf(NetworkSection.Connection) }
+    val connectionScroll = rememberScrollState()
+    var selectedTransport by rememberSaveable { mutableStateOf<NetworkTransport?>(null) }
     val maxWidth = if (widthClass == AppWidthClass.Expanded) 820.dp else 680.dp
     LaunchedEffect(lifecycle, model) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { model.observe() }
     }
-    AppHeaderBackHandler(enabled = tool != null) { selected = null }
-    if (tool != null) {
-        AppHeaderActions(title = { Text(tool.title, maxLines = 1, overflow = TextOverflow.Ellipsis) }, actions = {})
-    }
+    DisposableEffect(model, sessionToken) { onDispose { model.cancelSpeed() } }
+    AppHeaderSegments(NetworkSection.entries.map { it.title }, section.ordinal, { section = NetworkSection.entries[it] })
 
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         val modifier = Modifier.widthIn(max = maxWidth).fillMaxSize()
-        when (tool) {
-            null -> NetworkTools(ui.snapshot, modifier, openSettings) { selected = it }
-            NetworkTool.Ethernet -> EthernetScreen(ui, model, modifier, openSettings)
-            NetworkTool.Connections -> NetworkConnectionsScreen(ui.snapshot, modifier)
-            NetworkTool.Speed -> NetworkSpeedScreen(ui.snapshot, speedEndpoint, sessionToken, model, modifier)
+        when (section) {
+            NetworkSection.Connection -> NetworkConnectionsScreen(
+                ui.snapshot, speedEndpoint, sessionToken, model, connectionScroll,
+                ui.snapshot.diagnosticTransport(selectedTransport), { selectedTransport = it }, modifier,
+            )
+            NetworkSection.Tethering -> EthernetScreen(
+                ui, model, modifier,
+                onOpenSettings = { openSettings("Откройте настройки Android и найдите «Ethernet-модем».") },
+                onOpenWifiSettings = if (hasWifi && !ui.snapshot.tetheringRestricted) {
+                    { openSettings("Откройте настройки Android и найдите «Точка доступа Wi‑Fi».") }
+                } else null,
+            )
         }
         SnackbarHost(settingsNotice, Modifier.align(Alignment.BottomCenter))
-    }
-}
-
-@Composable
-private fun NetworkTools(
-    snapshot: NetworkSnapshot,
-    modifier: Modifier,
-    onOpenSettings: () -> Unit,
-    onSelect: (NetworkTool) -> Unit,
-) {
-    val clients = snapshot.ethernetClients
-    Column(
-        modifier.verticalScroll(rememberScrollState()).padding(networkPadding),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        if (clients.isNotEmpty() || snapshot.awaitingEthernetClient) {
-            EthernetClientCard(clients)
-        }
-        NetworkCard {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(painterResource(R.drawable.ic_network_ethernet), null, Modifier.size(24.dp),
-                    tint = MaterialTheme.colorScheme.primary)
-                Text("Ethernet-модем", style = MaterialTheme.typography.titleMedium)
-            }
-            EthernetSummary(snapshot)
-            TetheringButton(snapshot, onOpenSettings)
-            SecondaryText("В настройках Android включите «Ethernet-модем».")
-            TextButton(onClick = { onSelect(NetworkTool.Ethernet) }, modifier = Modifier.fillMaxWidth()) {
-                Text("Диагностика и подробности")
-            }
-        }
-        NetworkCard {
-            TextButton(onClick = { onSelect(NetworkTool.Connections) }) {
-                ActionContent(Icons.Default.Info, NetworkTool.Connections.title)
-            }
-            TextButton(onClick = { onSelect(NetworkTool.Speed) }) {
-                ActionContent(Icons.Default.PlayArrow, NetworkTool.Speed.title)
-            }
-        }
-    }
-}
-
-@Composable
-private fun EthernetClientCard(clients: List<EthernetInterface>) {
-    NetworkCard {
-        Text("Подключение по Ethernet", style = MaterialTheme.typography.titleMedium)
-        if (clients.isEmpty()) {
-            SecondaryText("Ожидание подключения. IP не получен.")
-            NetworkField("MAC", "Android не показывает")
-        }
-        clients.forEachIndexed { index, link ->
-            if (index > 0) HorizontalDivider()
-            val properties = link.clientProperties
-            val addresses = properties?.addresses.orEmpty()
-            if (addresses.isEmpty()) {
-                SecondaryText("IP не получен.")
-            } else {
-                addresses.groupBy { it.ipv4 }.entries.sortedByDescending { it.key }.forEach { (ipv4, ips) ->
-                    NetworkField(
-                        if (ipv4) "IPv4" else "IPv6",
-                        ips.joinToString("\n") { "${it.address}/${it.prefixLength}" },
-                    )
-                }
-                if (addresses.all { it.linkLocal }) SecondaryText("Получен только локальный IP.")
-            }
-            NetworkField("MAC", link.macAddress ?: "Android не показывает")
-            NetworkField("Шлюз", properties?.gateways.orEmpty().joinToString("\n").ifEmpty { "Нет данных" })
-            NetworkField("DNS", properties?.dnsServers.orEmpty().joinToString("\n").ifEmpty { "Нет данных" })
-            properties?.dhcpServer?.let { NetworkField("DHCP-сервер", it) }
-            NetworkField("Интерфейс", link.name)
-        }
     }
 }
 
@@ -199,10 +127,10 @@ private fun EthernetClientCard(clients: List<EthernetInterface>) {
 internal fun NetworkField(label: String, value: String) {
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(
-            label, Modifier.weight(0.28f), style = MaterialTheme.typography.bodySmall,
+            label, Modifier.weight(.42f), style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Text(value, Modifier.weight(0.72f), style = MaterialTheme.typography.bodyMedium)
+        Text(value, Modifier.weight(.58f), style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.End)
     }
 }
 
@@ -230,7 +158,13 @@ private fun TetheringButton(snapshot: NetworkSnapshot, onOpenSettings: () -> Uni
 }
 
 @Composable
-private fun EthernetScreen(ui: NetworkUiState, model: NetworkViewModel, modifier: Modifier, onOpenSettings: () -> Unit) {
+private fun EthernetScreen(
+    ui: NetworkUiState,
+    model: NetworkViewModel,
+    modifier: Modifier,
+    onOpenSettings: () -> Unit,
+    onOpenWifiSettings: (() -> Unit)?,
+) {
     val snapshot = ui.snapshot
     val context = LocalContext.current
     val snackbar = remember { SnackbarHostState() }
@@ -249,6 +183,11 @@ private fun EthernetScreen(ui: NetworkUiState, model: NetworkViewModel, modifier
         ) {
             item("status") {
                 NetworkCard {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(painterResource(R.drawable.ic_network_ethernet), null, Modifier.size(24.dp),
+                            tint = MaterialTheme.colorScheme.primary)
+                        Text("Ethernet-модем", style = MaterialTheme.typography.titleMedium)
+                    }
                     EthernetSummary(snapshot)
                     SecondaryText(snapshot.statusExplanation())
                     HorizontalDivider(Modifier.padding(vertical = 2.dp))
@@ -298,6 +237,17 @@ private fun EthernetScreen(ui: NetworkUiState, model: NetworkViewModel, modifier
                                     SecondaryText(check.explanation)
                                 }
                             }
+                        }
+                    }
+                }
+            }
+            if (onOpenWifiSettings != null) {
+                item("wifi-tethering") {
+                    NetworkCard {
+                        Text("Точка доступа Wi‑Fi", style = MaterialTheme.typography.titleMedium)
+                        SecondaryText("Включается в настройках Android, если устройство поддерживает раздачу по Wi‑Fi.")
+                        OutlinedButton(onClick = onOpenWifiSettings, modifier = Modifier.fillMaxWidth()) {
+                            ActionContent(Icons.Default.Settings, "Настройки точки доступа")
                         }
                     }
                 }

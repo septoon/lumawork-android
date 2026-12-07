@@ -13,15 +13,25 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.TrafficStats
+import android.net.wifi.SupplicantState
 import android.net.wifi.WifiInfo
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.SystemClock
+import android.telephony.CellInfo
+import android.telephony.CellSignalStrengthLte
+import android.telephony.CellSignalStrengthNr
+import android.telephony.SignalStrength
+import android.telephony.SubscriptionManager
+import android.telephony.TelephonyManager
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
 import java.net.Inet4Address
@@ -30,6 +40,8 @@ import java.util.concurrent.atomic.AtomicReference
 
 internal class NetworkMonitor(private val context: Context, private val tethering: EthernetTethering) {
     private val connectivity = context.getSystemService(ConnectivityManager::class.java)
+    private val wifi = context.applicationContext.getSystemService(WifiManager::class.java)
+    private val telephony = context.getSystemService(TelephonyManager::class.java)
     private val usb = UsbEthernetDetector(context)
 
     fun observe(refreshes: Flow<Unit>): Flow<NetworkSnapshot> = callbackFlow {
@@ -57,6 +69,7 @@ internal class NetworkMonitor(private val context: Context, private val tetherin
             addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
             addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
             addAction(EthernetTethering.TETHER_STATE_CHANGED)
+            if (canReadWifiAccessPoints()) addAction(WifiManager.SCAN_RESULTS_AVAILABLE_ACTION)
         }
         val receiverRegistered = runCatching {
             // These events are protected broadcasts. A networking module may run under a separate UID.
@@ -70,7 +83,7 @@ internal class NetworkMonitor(private val context: Context, private val tetherin
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) { wakeups.trySend(Unit) }
             override fun onLinkPropertiesChanged(network: Network, links: LinkProperties) { wakeups.trySend(Unit) }
         }
-        val connectionCallback = object : ConnectivityManager.NetworkCallback() {
+        val networkEvents = object : ConnectivityManager.NetworkCallback() {
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
                 observedNetworks.updateAndGet { networks ->
                     networks + (network to (networks[network] ?: ObservedNetwork()).copy(capabilities = caps))
@@ -90,6 +103,17 @@ internal class NetworkMonitor(private val context: Context, private val tetherin
                 wakeups.trySend(Unit)
             }
         }
+        val connectionCallback = if (Build.VERSION.SDK_INT >= 31 && canReadWifiAccessPoints()) {
+            object : ConnectivityManager.NetworkCallback(FLAG_INCLUDE_LOCATION_INFO) {
+                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) =
+                    networkEvents.onCapabilitiesChanged(network, caps)
+
+                override fun onLinkPropertiesChanged(network: Network, links: LinkProperties) =
+                    networkEvents.onLinkPropertiesChanged(network, links)
+
+                override fun onLost(network: Network) = networkEvents.onLost(network)
+            }
+        } else networkEvents
         val defaultRegistered = device.networkStatePermission && connectivity != null && runCatching {
             connectivity.registerDefaultNetworkCallback(defaultCallback)
         }.isSuccess
@@ -112,14 +136,24 @@ internal class NetworkMonitor(private val context: Context, private val tetherin
         }
         launch(Dispatchers.IO) {
             var previous = NetworkSnapshot()
+            var detailExpiry: Job? = null
             wakeups.trySend(Unit)
             for (ignored in wakeups) {
-                val current = snapshot(device, official.get(), legacy.get(), observedNetworks.get().values)
+                detailExpiry?.cancel()
+                val now = SystemClock.elapsedRealtime()
+                val current = snapshot(device, official.get(), legacy.get(), observedNetworks.get())
+                    .withConnectionTimes(previous, now)
                 val start = tetheringStartTime(
-                    previous.tethering, current.tethering, previous.observedTetheringStart, SystemClock.elapsedRealtime(),
+                    previous.tethering, current.tethering, previous.observedTetheringStart, now,
                 )
                 previous = current.copy(observedTetheringStart = start)
                 trySend(previous)
+                detailExpiry = (current.connections.mapNotNull { it.wifi?.channelWidth?.expiresAtMillis } +
+                    listOfNotNull(current.mobileData?.signal?.expiresAtMillis)).minOrNull()
+                    ?.let { expiry -> launch {
+                        delay((expiry - SystemClock.elapsedRealtime() + 1).coerceAtLeast(1))
+                        wakeups.trySend(Unit)
+                    } }
             }
         }
         awaitClose {
@@ -135,7 +169,7 @@ internal class NetworkMonitor(private val context: Context, private val tetherin
         device: DeviceNetworkInfo,
         official: Set<String>?,
         legacy: Set<String>?,
-        observed: Collection<ObservedNetwork>,
+        observed: Map<Network, ObservedNetwork>,
     ): NetworkSnapshot {
         val kernel = File("/sys/class/net")
         val systemInterfaces = runCatching {
@@ -144,7 +178,7 @@ internal class NetworkMonitor(private val context: Context, private val tetherin
         val kernelNames = runCatching { kernel.list().orEmpty().toSet() }.getOrDefault(emptySet()) + systemInterfaces.keys
         val adapters = usb.adapters(kernelNames.associateWith { File(kernel, it) })
         val adapterNames = adapters.orEmpty().flatMap { it.interfaceNames }.toSet()
-        val wiredLinks = observed.filter { it.capabilities?.networkTransport() == NetworkTransport.Ethernet }
+        val wiredLinks = observed.values.filter { it.capabilities?.networkTransport() == NetworkTransport.Ethernet }
             .mapNotNull { entry -> entry.links?.let { links -> links.interfaceName?.let { it to links } } }.toMap()
         val wiredNames = wiredLinks.keys + adapterNames
         val currentTethering = resolveTetheringState(official, legacyTetheringState(legacy, wiredNames))
@@ -157,22 +191,33 @@ internal class NetworkMonitor(private val context: Context, private val tetherin
                 usbMatched = name in adapterNames, isTethered = name in activeNames,
             )
         }
-        val connections = observed.mapNotNull { (capabilities, links) ->
+        val legacyWifi by lazy { legacyWifiInfo(default.route) }
+        val scans by lazy {
+            if (canReadWifiAccessPoints()) runCatching { wifi?.scanResults.orEmpty() }.getOrDefault(emptyList())
+            else emptyList()
+        }
+        val connections = observed.mapNotNull { (network, entry) ->
+            val (capabilities, links) = entry
             val caps = capabilities ?: return@mapNotNull null
             val transport = caps.networkTransport()
             val name = links?.interfaceName
             if (name in activeNames) return@mapNotNull null
             val wired = ethernet.firstOrNull { it.name == name }
+            val wifiInfo = if (transport == NetworkTransport.Wifi) {
+                val forNetwork = if (Build.VERSION.SDK_INT >= 29) caps.transportInfo as? WifiInfo else null
+                forNetwork ?: legacyWifi.takeIf { default.route?.handle == network.networkHandle }
+            } else null
             val speed = when {
                 transport == NetworkTransport.Ethernet -> wired?.speedMbps
-                transport == NetworkTransport.Wifi && Build.VERSION.SDK_INT >= 29 ->
-                    (caps.transportInfo as? WifiInfo)?.linkSpeed?.takeIf { it > 0 }
-                else -> null
+                else -> wifiInfo?.linkSpeed?.takeIf { it > 0 }
             }
             NetworkConnection(
                 transport, name, caps.internetState(), links?.properties() ?: NetworkProperties(), speed,
                 if (transport == NetworkTransport.Ethernet) wired?.macAddress
                 else name?.let { readInterfaceMac(it, systemInterfaces[it]) },
+                wifiInfo?.connectionDetails { scans },
+                route = ActiveNetworkRoute(network.networkHandle, transport, name),
+                canProbeInternet = caps.allowsInternetProbe(links, name),
             )
         }.distinct()
         return NetworkSnapshot(
@@ -188,7 +233,40 @@ internal class NetworkMonitor(private val context: Context, private val tetherin
             tetheringRestricted = tethering.isRestricted(),
             activeRoute = default.route,
             connections = connections,
+            mobileData = readMobileData(),
         )
+    }
+
+    private fun readMobileData(): MobileDataDetails? {
+        if (Build.VERSION.SDK_INT < 30) return null
+        return runCatching {
+            val id = SubscriptionManager.getActiveDataSubscriptionId()
+            if (!SubscriptionManager.isValidSubscriptionId(id)) return null
+            val activeSim = telephony?.createForSubscriptionId(id) ?: return null
+            val operator = runCatching { operatorDisplayName(activeSim.networkOperatorName) }.getOrNull()
+            val radioType = runCatching { activeSim.dataNetworkType }.getOrNull()
+            val networkType = radioType?.let(::mobileNetworkType)
+            val roaming = operator?.let { runCatching { activeSim.isNetworkRoaming }.getOrNull() }
+            val signal = operator?.let { runCatching { activeSim.signalStrength?.mobileSignal(radioType) }.getOrNull() }
+            if (SubscriptionManager.getActiveDataSubscriptionId() == id) {
+                MobileDataDetails(operator, networkType, roaming, signal).takeIf { operator != null || networkType != null }
+            } else null
+        }.getOrNull()
+    }
+
+    private fun canReadWifiAccessPoints(): Boolean = wifi != null &&
+        ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ==
+        PackageManager.PERMISSION_GRANTED
+
+    @Suppress("DEPRECATION")
+    private fun legacyWifiInfo(route: ActiveNetworkRoute?): WifiInfo? {
+        if (Build.VERSION.SDK_INT >= 31 || route?.transport != NetworkTransport.Wifi) return null
+        return runCatching {
+            wifi?.connectionInfo?.takeIf {
+                it.supplicantState == SupplicantState.COMPLETED &&
+                    connectivity?.activeNetwork?.networkHandle == route.handle
+            }
+        }.getOrNull()
     }
 
     private fun readEthernetInterface(
@@ -258,7 +336,50 @@ internal class NetworkMonitor(private val context: Context, private val tetherin
             .mapNotNull { it.gateway?.takeUnless { address -> address.isAnyLocalAddress }?.hostAddress }.distinct(),
         dnsServers = dnsServers.mapNotNull { it.hostAddress }.distinct(),
         dhcpServer = if (Build.VERSION.SDK_INT >= 30) dhcpServerAddress?.hostAddress else null,
+        mtuBytes = if (Build.VERSION.SDK_INT >= 29) mtu.takeIf { it > 0 } else null,
     )
+}
+
+internal fun operatorDisplayName(name: String?): String? = name?.trim()?.takeIf { it.any(Char::isLetter) }
+
+@androidx.annotation.RequiresApi(30)
+private fun SignalStrength.mobileSignal(radioType: Int?): MobileSignal? {
+    val timestamp = timestampMillis
+    val lifetimeMillis = 15_000L
+    if (timestamp <= 0 || SystemClock.elapsedRealtime() - timestamp !in 0 until lifetimeMillis) return null
+    val cell = when (radioType) {
+        TelephonyManager.NETWORK_TYPE_LTE -> getCellSignalStrengths(CellSignalStrengthLte::class.java).singleOrNull()
+        TelephonyManager.NETWORK_TYPE_NR -> getCellSignalStrengths(CellSignalStrengthNr::class.java).singleOrNull()
+        else -> cellSignalStrengths.singleOrNull()
+    } ?: return null
+    val quality = when (cell) {
+        is CellSignalStrengthLte -> cell.rsrq
+        is CellSignalStrengthNr -> cell.ssRsrq
+        else -> null
+    }?.takeUnless { it == CellInfo.UNAVAILABLE }
+    val signalToNoise = when (cell) {
+        is CellSignalStrengthLte -> cell.rssnr.takeIf { it in -20..30 }
+        is CellSignalStrengthNr -> cell.ssSinr.takeIf { it in -23..40 }
+        else -> null
+    }
+    val power = cell.dbm.takeIf { it in -160..-1 }
+    return if (power == null && quality == null && signalToNoise == null) null
+        else MobileSignal(timestamp + lifetimeMillis, power, quality, signalToNoise)
+}
+
+@Suppress("DEPRECATION") // Older modems can still report these radio types.
+private fun mobileNetworkType(type: Int): String? = when (type) {
+    TelephonyManager.NETWORK_TYPE_GPRS, TelephonyManager.NETWORK_TYPE_EDGE,
+    TelephonyManager.NETWORK_TYPE_CDMA, TelephonyManager.NETWORK_TYPE_1xRTT,
+    TelephonyManager.NETWORK_TYPE_GSM -> "2G"
+    TelephonyManager.NETWORK_TYPE_UMTS, TelephonyManager.NETWORK_TYPE_EVDO_0,
+    TelephonyManager.NETWORK_TYPE_EVDO_A, TelephonyManager.NETWORK_TYPE_EVDO_B,
+    TelephonyManager.NETWORK_TYPE_HSDPA, TelephonyManager.NETWORK_TYPE_HSUPA,
+    TelephonyManager.NETWORK_TYPE_HSPA, TelephonyManager.NETWORK_TYPE_EHRPD,
+    TelephonyManager.NETWORK_TYPE_HSPAP, TelephonyManager.NETWORK_TYPE_TD_SCDMA -> "3G"
+    TelephonyManager.NETWORK_TYPE_LTE -> "4G (LTE)"
+    TelephonyManager.NETWORK_TYPE_NR -> "5G"
+    else -> null
 }
 
 internal fun NetworkCapabilities.networkTransport(): NetworkTransport = when {

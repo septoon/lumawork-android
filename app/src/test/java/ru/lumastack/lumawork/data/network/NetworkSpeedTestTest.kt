@@ -6,6 +6,7 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 import javax.net.SocketFactory
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
@@ -20,6 +21,36 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NetworkSpeedTestTest {
+    @Test
+    fun historyProbeUsesOnlyLatencyAndAcceptsOnlyTheExpectedResponse() = runBlocking {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val status = AtomicInteger(204)
+        val requested = ConcurrentLinkedQueue<Pair<String, String>>()
+        val client = OkHttpClient.Builder().speedTestTiming().build()
+        val speedTest = NetworkSpeedTest(null)
+        val budget = LatencyRequestBudget()
+        server.createContext("/speed/latency") { exchange ->
+            exchange.use {
+                requested.add(it.requestMethod to it.requestURI.toString())
+                it.sendResponseHeaders(status.get(), -1)
+            }
+        }
+        server.start()
+        try {
+            val endpoint = "http://127.0.0.1:${server.address.port}/speed".toHttpUrl()
+            val success = readLatencyOnce(budget, { 1_000 }) { speedTest.latency(client, endpoint, "session") }
+            assertTrue(requireNotNull(success.millis) > 0)
+            status.set(200)
+            val unexpected = readLatencyOnce(budget, { 6_000 }) { speedTest.latency(client, endpoint, "session") }
+            assertNull(unexpected.millis)
+            assertEquals(List(2) { "GET" to "/speed/latency" }, requested.toList())
+        } finally {
+            closeSpeedTestClient(client)
+            server.stop(0)
+            client.dispatcher.executorService.shutdown()
+        }
+    }
+
     @Test
     fun downloadAndBothUploadsCompleteAndCloseSocketsInTheBackground() = runBlocking {
         val uploads = ConcurrentLinkedQueue<Pair<String?, Int>>()

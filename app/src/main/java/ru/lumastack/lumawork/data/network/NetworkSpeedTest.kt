@@ -121,6 +121,9 @@ internal class TransferMeter(private val publish: (Double) -> Unit) {
 }
 
 internal class NetworkSpeedTest(private val manager: ConnectivityManager?) {
+    suspend fun latency(client: OkHttpClient, endpoint: HttpUrl, token: String): Double =
+        sample(client, endpoint, token, SpeedPhase.Latency, 0).durationNanos / 1_000_000.0
+
     suspend fun measure(
         route: ActiveNetworkRoute,
         endpoint: HttpUrl,

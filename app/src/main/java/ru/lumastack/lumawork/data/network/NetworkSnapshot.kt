@@ -32,6 +32,7 @@ internal data class NetworkProperties(
     val gateways: List<String> = emptyList(),
     val dnsServers: List<String> = emptyList(),
     val dhcpServer: String? = null,
+    val mtuBytes: Int? = null,
 )
 
 internal data class EthernetInterface(
@@ -43,6 +44,7 @@ internal data class EthernetInterface(
     val sentBytes: Long? = null,
     val clientProperties: NetworkProperties? = null,
     val macAddress: String? = null,
+    val observedSinceMillis: Long? = null,
 )
 
 internal data class NetworkConnection(
@@ -52,6 +54,24 @@ internal data class NetworkConnection(
     val properties: NetworkProperties = NetworkProperties(),
     val speedMbps: Int? = null,
     val macAddress: String? = null,
+    val wifi: WifiConnectionDetails? = null,
+    val route: ActiveNetworkRoute? = null,
+    val canProbeInternet: Boolean = false,
+    val observedSinceMillis: Long? = null,
+)
+
+internal data class MobileDataDetails(
+    val operator: String?,
+    val networkType: String?,
+    val roaming: Boolean?,
+    val signal: MobileSignal? = null,
+)
+
+internal data class MobileSignal(
+    val expiresAtMillis: Long,
+    val powerDbm: Int?,
+    val qualityDb: Int?,
+    val signalToNoiseDb: Int?,
 )
 
 internal data class ActiveNetworkRoute(
@@ -84,6 +104,7 @@ internal data class NetworkSnapshot(
     val tetheringRestricted: Boolean = false,
     val activeRoute: ActiveNetworkRoute? = null,
     val connections: List<NetworkConnection> = emptyList(),
+    val mobileData: MobileDataDetails? = null,
 ) {
     private val tetheredInterfaces: Set<String>
         get() = (tethering as? TetheringState.Active)?.interfaces.orEmpty()
@@ -129,6 +150,30 @@ internal data class NetworkSnapshot(
             tethering == TetheringState.Inactive -> EthernetStatus.Inactive
             else -> EthernetStatus.Unknown
         }
+}
+
+internal fun NetworkSnapshot.withConnectionTimes(previous: NetworkSnapshot, now: Long): NetworkSnapshot {
+    val existingRoutes = previous.connections.associateBy { it.route }
+    val previousWired = previous.ethernetClients.associateBy { it.name }
+    val wiredClients = ethernetClients.map { it.name }.toSet()
+    val disconnectedWired = ethernet.filter { it.carrier == false }.map { it.name }.toSet()
+    return copy(
+        connections = connections.map { link ->
+            val route = link.route ?: return@map link
+            if (link.transport == NetworkTransport.Ethernet && link.interfaceName in disconnectedWired) {
+                return@map link.copy(observedSinceMillis = null)
+            }
+            val previousCarrierOnly = previousWired[link.interfaceName]?.observedSinceMillis?.takeIf {
+                previous.connections.none { it.interfaceName == link.interfaceName && it.route != null }
+            }
+            link.copy(observedSinceMillis = existingRoutes[route]?.observedSinceMillis ?: previousCarrierOnly ?: now)
+        },
+        ethernet = ethernet.map { link ->
+            link.copy(observedSinceMillis = if (link.name in wiredClients) {
+                previousWired[link.name]?.observedSinceMillis ?: now
+            } else null)
+        },
+    )
 }
 
 internal fun ethernetMacAddress(bytes: ByteArray?): String? {

@@ -3,6 +3,7 @@ package ru.lumastack.lumawork.ui.network
 import android.app.Application
 import android.content.Context
 import android.net.ConnectivityManager
+import android.os.SystemClock
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -18,6 +19,10 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import ru.lumastack.lumawork.data.network.ActiveNetworkRoute
 import ru.lumastack.lumawork.data.network.EthernetTethering
+import ru.lumastack.lumawork.data.network.LatencyRequestBudget
+import ru.lumastack.lumawork.data.network.LatencyTarget
+import ru.lumastack.lumawork.data.network.LatencyWindowMillis
+import ru.lumastack.lumawork.data.network.NetworkLatencyHistory
 import ru.lumastack.lumawork.data.network.NetworkMonitor
 import ru.lumastack.lumawork.data.network.NetworkSnapshot
 import ru.lumastack.lumawork.data.network.NetworkSpeedTest
@@ -38,9 +43,13 @@ internal class NetworkViewModel(application: Application) : AndroidViewModel(app
     private val mutableState = MutableStateFlow(NetworkUiState())
     val state = mutableState.asStateFlow()
     private val speedTest = NetworkSpeedTest(application.getSystemService(ConnectivityManager::class.java))
+    private val probeBudget = LatencyRequestBudget()
+    private val latencyHistory = NetworkLatencyHistory(application.getSystemService(ConnectivityManager::class.java), speedTest, probeBudget)
     private val mutableSpeed = MutableStateFlow(SpeedProgress())
     val speed = mutableSpeed.asStateFlow()
     private var speedJob: Job? = null
+
+    fun latencyReadings(target: LatencyTarget, endpoint: HttpUrl, token: String) = latencyHistory.readings(target, endpoint, token)
 
     suspend fun observe() {
         try {
@@ -61,6 +70,7 @@ internal class NetworkViewModel(application: Application) : AndroidViewModel(app
 
     fun startSpeed(endpoint: HttpUrl, token: String, route: ActiveNetworkRoute) {
         if (speedJob?.isActive == true || token.isBlank()) return
+        probeBudget.pauseUntil(SystemClock.elapsedRealtime() + LatencyWindowMillis)
         mutableSpeed.value = SpeedProgress(phase = SpeedPhase.Latency, transport = route.transport)
         speedJob = viewModelScope.launch {
             try {
@@ -83,6 +93,8 @@ internal class NetworkViewModel(application: Application) : AndroidViewModel(app
             } catch (error: Exception) {
                 Log.w("NetworkSpeedTest", "phase=${mutableSpeed.value.phase} unexpected=${error.javaClass.name}")
                 mutableSpeed.update { it.copy(phase = null, liveMbps = null, failure = SpeedFailure.NoConnection) }
+            } finally {
+                probeBudget.pauseUntil(SystemClock.elapsedRealtime() + LatencyWindowMillis)
             }
         }
     }
