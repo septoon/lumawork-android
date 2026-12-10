@@ -208,7 +208,7 @@ class SimpleOneRepository(
                 val archive = updateClosedArchive(ownerUserId, session, currentUser.sysId,
                     requireNotNull(previous).copy(syncRevision = 1, syncUserId = currentUser.sysId),
                     scope, onProgress, onArchiveUpdated, statisticsPass)
-                if (statisticsPass == null && scope == ClosedRequestsSyncScope.All) workStatistics?.scheduleBaseline(ownerUserId, fingerprint) {
+                if (statisticsPass == null) workStatistics?.scheduleBaseline(ownerUserId, fingerprint) {
                     refreshClosedArchive(ownerUserId, cachedSnapshot, expectedSessionFingerprint = fingerprint)
                 }
                 return@withLock archive

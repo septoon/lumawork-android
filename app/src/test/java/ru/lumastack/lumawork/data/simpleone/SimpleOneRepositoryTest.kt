@@ -12,6 +12,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.*
@@ -23,6 +24,7 @@ import ru.lumastack.lumawork.domain.requests.closedEffectiveTime
 import ru.lumastack.lumawork.domain.requests.parseClosedRequestsDate
 import java.time.LocalDate
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Test
 import ru.lumastack.lumawork.data.analytics.StatisticsIdentity
@@ -128,13 +130,14 @@ class SimpleOneRepositoryTest {
         assertEquals(2, events.count { it == "preflight" })
     }
 
-    @Test fun `fast manual archive update automatically publishes ranking after background baseline`() = runTest {
+    @Test fun `recent archive update automatically publishes ranking after background baseline`() = runTest {
         val syncedAt = java.time.Instant.parse("2026-11-17T12:00:00Z")
         val session = StoredSimpleOneSession("owner", "auth", "engineer")
         val sessions = FakeSimpleOneSessionStore().apply { save(session) }
         val cache = FakeSimpleOneSupplementalCache().apply {
             saveClosedArchive("owner", ClosedSimpleOneArchive(emptyList(), 1L, true, ClosedArchiveSource.Xlsx, 2,
-                syncUserId = "simple-user", wideCursor = ClosedRequestsSyncCursor("2026-10-27 10:00:00", "old")))
+                syncUserId = "simple-user", wideCursor = ClosedRequestsSyncCursor("2026-10-27 10:00:00", "old"),
+                lastWideSyncAtEpochMillis = syncedAt.toEpochMilli()))
         }
         val source = request().copy(sysId = "new", number = "REQ123", requestType = "install", closureCode = "Решено с выездом",
             resolvedAt = "2026-10-28 10:00:00", sysUpdatedAt = "2026-10-28 11:00:00",
@@ -159,9 +162,10 @@ class SimpleOneRepositoryTest {
         val repository = SimpleOneRepository(api, sessions, FakeSimpleOneCache(), cache, workStatistics = stats,
             nowEpochMillis = syncedAt::toEpochMilli)
 
-        val archive = repository.refreshClosedArchive("owner", allowRankingBaseline = false)
+        val archive = repository.refreshClosedArchive("owner", scope = ClosedRequestsSyncScope.Monthly, allowRankingBaseline = false)
         assertEquals(listOf("REQ123"), archive.requests.map { it.number })
-        exportStarted.await()
+        val baselineStarted = withContext(Dispatchers.Default) { withTimeoutOrNull(5_000) { exportStarted.await() } }
+        assertNotNull("the first ranking baseline must start after a recent-only refresh", baselineStarted)
         assertEquals(1, api.syncCalls)
         assertFalse(upload.isCompleted)
 

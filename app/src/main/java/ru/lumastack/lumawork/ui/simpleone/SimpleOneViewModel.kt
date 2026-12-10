@@ -339,7 +339,12 @@ class SimpleOneViewModel(
                     val recent = sync(ClosedRequestsSyncScope.Monthly)
                     val lastWide = listOfNotNull(recent.lastWideSyncAtEpochMillis, lastWideAttemptAt).maxOrNull()
                     val now = nowEpochMillis()
-                    if (epoch == sessionEpoch && !isOffline && (lastWide == null || now - lastWide >= WIDE_SYNC_INTERVAL_MS)) {
+                    val previousCursor = current.closedArchive.monthlyCursor ?: current.closedArchive.wideCursor
+                    val newRecentChanges = repository.workStatistics != null &&
+                        recent.lastWideSyncAtEpochMillis == current.closedArchive.lastWideSyncAtEpochMillis &&
+                        recent.monthlyCursor?.let { previousCursor == null || it > previousCursor } == true
+                    if (epoch == sessionEpoch && !isOffline &&
+                        (newRecentChanges || lastWide == null || now - lastWide >= WIDE_SYNC_INTERVAL_MS)) {
                         lastWideAttemptAt = now
                         sync(ClosedRequestsSyncScope.All)
                     }

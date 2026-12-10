@@ -73,9 +73,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import ru.lumastack.lumawork.data.route.RouteRepository
 import ru.lumastack.lumawork.data.coordination.CoordinationRepository
@@ -188,8 +193,14 @@ fun AppShell(
         if (refreshStoredRequests) simpleOneViewModel.refreshActiveRequests()
     }
     val refreshStoredArchive = refreshStoredRequests && !simpleOneState.isRestoringClosedArchive
-    androidx.compose.runtime.LaunchedEffect(simpleOneViewModel, refreshStoredArchive) {
-        if (refreshStoredArchive) simpleOneViewModel.refreshClosedRequests()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    androidx.compose.runtime.LaunchedEffect(simpleOneViewModel, lifecycle, refreshStoredArchive) {
+        if (refreshStoredArchive) lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (isActive) {
+                simpleOneViewModel.refreshClosedRequests()
+                delay(120_000)
+            }
+        }
     }
     val protectedRevision by ftpRepository.access.changes.collectAsStateWithLifecycle()
     androidx.compose.runtime.LaunchedEffect(session.user.id, session.user.profile?.city, simpleOneState.isAuthorized, protectedRevision, isOffline) {

@@ -15,13 +15,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalContext
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Semaphore
@@ -51,16 +46,6 @@ fun RequestsRoute(session: AppSession, repository: SimpleOneRepository, state: S
 @Composable
 private fun RequestsRouteContent(session: AppSession, repository: SimpleOneRepository, state: SimpleOneUiState,
     widthClass: AppWidthClass, actions: RequestsActions) {
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val canRefreshArchive = state.mode == RequestsMode.Closed && state.isAuthorized && !state.isOffline
-    LaunchedEffect(lifecycle, canRefreshArchive, actions) {
-        if (canRefreshArchive) lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            while (isActive) {
-                delay(120_000)
-                actions.onRefreshClosed()
-            }
-        }
-    }
     val json = remember { Json { ignoreUnknownKeys = true; encodeDefaults = true } }
     val records = remember(state.activeRequests, state.closedArchive.requests) { state.activeRequests + state.closedArchive.requests }
     val comments = rememberClientPersonalCommentsController(LocalClientPersonalCommentsRepository.current, state.isOffline, records)
