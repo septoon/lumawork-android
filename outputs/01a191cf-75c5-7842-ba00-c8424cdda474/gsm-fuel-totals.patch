@@ -1,0 +1,49 @@
+--- a/fill_report.py
++++ b/fill_report.py
+@@ -40,7 +40,7 @@
+ PACKAGE_RELATIONSHIP_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
+ TEMPLATE_SHA_PROPERTY = "LumaWorkGsmTemplateSHA256"
+ GENERATOR_VERSION_PROPERTY = "LumaWorkGsmGeneratorVersion"
+-GENERATOR_VERSION = "2026-10-15.1"
++GENERATOR_VERSION = "2026-10-31.1"
+ REPORT_FORMAT_VERSION_PROPERTY = "LumaWorkGsmReportFormatVersion"
+ REPORT_FORMAT_VERSION = 1
+ FUEL_TYPES_PROPERTY = "LumaWorkGsmFuelTypes"
+@@ -1342,6 +1342,25 @@
+     return cached_values
+ 
+ 
++def build_fuel_report_cached_values(ws) -> dict[str, int | float]:
++    # openpyxl writes formulas without results. Cache totals after compaction so
++    # viewers that do not recalculate can still display the refuelling totals.
++    totals: dict[str, list[int | float]] = {}
++    cached_values: dict[str, int | float] = {}
++    for row in ws.iter_rows(min_col=1, max_col=4):
++        fuel_type = normalize_text(row[0].value).casefold()
++        if fuel_type == "итого по:":
++            values = totals.get(normalize_text(row[1].value).casefold(), [0, 0])
++            for cell, value in zip(row[2:], values):
++                cached_values[cell.coordinate] = value
++        elif fuel_type:
++            values = totals.setdefault(fuel_type, [0, 0])
++            for index, cell in enumerate(row[2:]):
++                if isinstance(cell.value, (int, float)) and not isinstance(cell.value, bool):
++                    values[index] += cell.value
++    return cached_values
++
++
+ def sheet_xml_path(xlsx_path: Path, sheet_name: str) -> str:
+     with zipfile.ZipFile(xlsx_path) as archive:
+         workbook_root = ET.fromstring(archive.read("xl/workbook.xml"))
+@@ -1623,6 +1642,11 @@
+                 "ПЛ-ТК",
+                 build_pl_tk_cached_values(ws_pl_tk, year, month, start_odometer),
+             )
++            patch_formula_cached_values(
++                temporary_output_path,
++                ws_report.title,
++                build_fuel_report_cached_values(ws_report),
++            )
+             temporary_output_path.chmod(0o644)
+             os.replace(temporary_output_path, output_path)
+         finally:
