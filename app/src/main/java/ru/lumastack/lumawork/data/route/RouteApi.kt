@@ -44,6 +44,7 @@ interface RouteApi {
     suspend fun reportStartOdometer(token: String, month: String): Int? = null
     suspend fun sendGsmReport(
         token: String, month: String, startOdometer: Int? = null, endOdometer: Int? = null,
+        dailyMileage: List<GsmReportDayMileage> = emptyList(),
     ): GsmReportResult = throw RouteFailure.InvalidResponse
     suspend fun excludedDates(token: String): Set<String> = emptySet()
     suspend fun deleteDay(token: String, date: String) { throw RouteFailure.InvalidResponse }
@@ -52,6 +53,8 @@ interface RouteApi {
     suspend fun saveDeliverySettings(token: String, settings: GsmDeliverySettings): GsmDeliverySettings { throw RouteFailure.InvalidResponse }
     suspend fun sendDay(token: String, record: RouteDayRecord)
 }
+
+data class GsmReportDayMileage(val day: Int, val odometer: Int?, val estimatedKm: Int?)
 
 @Serializable
 data class GsmDeliverySettings(
@@ -140,14 +143,27 @@ class OkHttpRouteApi(
         }
     }
 
-    override suspend fun sendGsmReport(token: String, month: String, startOdometer: Int?, endOdometer: Int?): GsmReportResult {
+    override suspend fun sendGsmReport(
+        token: String, month: String, startOdometer: Int?, endOdometer: Int?,
+        dailyMileage: List<GsmReportDayMileage>,
+    ): GsmReportResult {
         java.time.YearMonth.parse(month)
         val body = buildJsonObject {
             put("month", month)
             if (startOdometer != null) put("startOdometer", startOdometer)
             if (endOdometer != null) put("endOdometer", endOdometer)
+            if (dailyMileage.isNotEmpty()) put("dailyMileage", buildJsonArray {
+                dailyMileage.forEach { entry ->
+                    add(buildJsonObject {
+                        put("day", entry.day)
+                        entry.odometer?.let { put("odometer", it) }
+                        entry.estimatedKm?.let { put("estimatedKm", it) }
+                    })
+                }
+            })
         }.toString().toRequestBody(JSON_MEDIA_TYPE)
-        val request = requestBuilder("/api/v2/gsm/report", token).post(body).build()
+        val path = if (dailyMileage.isEmpty()) "/api/v2/gsm/report" else "/api/v2/gsm/report/daily-mileage"
+        val request = requestBuilder(path, token).post(body).build()
         return execute(request, timeoutSeconds = 60).use { response ->
             val raw = json.parseToJsonElement(requireSuccess(response)).jsonObject
             if (raw.boolean("success") != true) throw RouteFailure.Http(response.code, raw.string("message", "error").ifBlank { "Сервер не подтвердил отправку отчёта." })
