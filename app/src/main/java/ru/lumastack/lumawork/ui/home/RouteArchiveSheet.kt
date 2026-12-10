@@ -361,6 +361,7 @@ internal fun RouteArchiveSheet(
     if (gsmOpen) {
         var selectingMonth by rememberSaveable { mutableStateOf(false) }
         var odometer by rememberSaveable(session.user.id, reportMonth) { mutableStateOf<String?>(null) }
+        var endOdometerText by rememberSaveable(session.user.id, reportMonth) { mutableStateOf("") }
         var mileageDrafts by rememberSaveable(session.user.id, reportMonth, stateSaver = gsmDayMileageDraftsSaver) {
             mutableStateOf(emptyList<GsmDayMileageDraft>())
         }
@@ -378,8 +379,11 @@ internal fun RouteArchiveSheet(
             }
         }
         val startOdometer = odometer?.toIntOrNull()
+        val endOdometer = endOdometerText.toIntOrNull()
+        val reversedOdometers = startOdometer != null && endOdometer != null && endOdometer < startOdometer
         val dailyMileage = mileageDrafts.mapNotNull { it.entry }
-        val canSend = !sendingReport && !offline && startOdometer != null && dailyMileage.size == mileageDrafts.size
+        val canSend = !sendingReport && !offline && startOdometer != null && !reversedOdometers &&
+            (endOdometerText.isEmpty() || endOdometer != null) && dailyMileage.size == mileageDrafts.size
         AlertDialog(onDismissRequest = { if (!sendingReport) gsmOpen = false }, title = { Text("ГСМ отчет") },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -397,6 +401,17 @@ internal fun RouteArchiveSheet(
                     if (odometerError) Text("Не удалось загрузить одометр. Введите пробег вручную.")
                     if (!odometer.isNullOrEmpty() && startOdometer == null) {
                         Text("Введите значение до 2 147 483 647 км.", color = MaterialTheme.colorScheme.error)
+                    }
+                    GsmMileageField(
+                        endOdometerText,
+                        { endOdometerText = it },
+                        "Одометр на конец месяца, км",
+                        !sendingReport && !offline,
+                    )
+                    if (endOdometerText.isNotEmpty() && endOdometer == null) {
+                        Text("Введите значение до 2 147 483 647 км.", color = MaterialTheme.colorScheme.error)
+                    } else if (reversedOdometers) {
+                        Text("Одометр на конец месяца должен быть не меньше стартового.", color = MaterialTheme.colorScheme.error)
                     }
                     GsmDailyMileageFields(
                         month = YearMonth.parse(reportMonth),
@@ -416,7 +431,9 @@ internal fun RouteArchiveSheet(
                 val submittedMonth = reportMonth
                 scope.launch {
                     try {
-                        val message = repository.sendGsmReport(session, submittedMonth, submittedOdometer, dailyMileage).message
+                        val message = repository.sendGsmReport(
+                            session, submittedMonth, submittedOdometer, endOdometer, dailyMileage,
+                        ).message
                         gsmOpen = false
                         if (embedded) onReportMessage(message) else reportMessage = message
                     } catch (cancelled: CancellationException) {
@@ -459,7 +476,8 @@ private fun GsmDailyMileageFields(
     onChange: (List<GsmDayMileageDraft>) -> Unit,
 ) {
     var choosingDay by remember(month) { mutableStateOf(false) }
-    val availableDays = (1..month.lengthOfMonth()).filter { day -> drafts.none { it.day == day } }
+    val lastDay = month.lengthOfMonth()
+    val availableDays = (1..lastDay).filter { day -> drafts.none { it.day == day } }
     val dateFormat = DateTimeFormatter.ofPattern("dd.MM", Locale.forLanguageTag("ru"))
     Text("Пробег по дням", style = MaterialTheme.typography.titleSmall)
     Text(
@@ -476,10 +494,19 @@ private fun GsmDailyMileageFields(
                         Text("Удалить")
                     }
                 }
-                GsmMileageField(draft.odometer, { update(draft.copy(odometer = it)) }, "Одометр, км", enabled)
+                if (draft.day == lastDay) {
+                    Text(
+                        "Одометр за этот день укажите в поле «Одометр на конец месяца».",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                } else {
+                    GsmMileageField(draft.odometer, { update(draft.copy(odometer = it)) }, "Одометр, км", enabled)
+                }
                 GsmMileageField(draft.estimatedKm, { update(draft.copy(estimatedKm = it)) }, "Оценочный пробег, км", enabled)
                 if (draft.entry == null) {
-                    Text("Заполните хотя бы одно поле. Максимум 2 147 483 647 км.", style = MaterialTheme.typography.bodySmall)
+                    val hint = if (draft.day == lastDay) "Введите оценочный пробег от 0 до 2 147 483 647 км."
+                        else "Заполните хотя бы одно поле. Максимум 2 147 483 647 км."
+                    Text(hint, style = MaterialTheme.typography.bodySmall)
                 }
             }
         }
