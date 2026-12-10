@@ -67,10 +67,12 @@ fun GsmProfileSettingsScreen(
     onAddVehicle: (() -> Unit)? = null,
     onSaved: suspend (GsmProfile) -> Unit = {},
     importOnOpen: Boolean = false,
+    showWinterCoefficient: Boolean = true,
 ) {
     val context = LocalContext.current.applicationContext
     val json = remember { Json { ignoreUnknownKeys = true; encodeDefaults = true } }
-    val repository = remember(context) { GsmProfileRepository(OkHttpGsmProfileApi(BuildConfig.API_ORIGIN, json), FileGsmProfileCache(context, json)) }
+    val profileApi = remember(json) { OkHttpGsmProfileApi(BuildConfig.API_ORIGIN, json) }
+    val repository = remember(context, profileApi) { GsmProfileRepository(profileApi, FileGsmProfileCache(context, json)) }
     val images = remember(context) { VehicleImageRepository(context) }
     val editorSaver = remember(json) { Saver<GsmProfileEditor, String>(save = { json.encodeToString(it) }, restore = { runCatching { json.decodeFromString<GsmProfileEditor>(it) }.getOrNull() }) }
     val owner = session.user.id
@@ -178,6 +180,9 @@ fun GsmProfileSettingsScreen(
 
     val draft = editor.draft
     val enabled = !saving && !importing && !loading && !offline && profileReady
+    val winterCoefficient = if (showWinterCoefficient) {
+        GsmWinterCoefficientSection(profileApi, owner, session.token, offline, enabled)
+    } else null
     Scaffold(modifier = Modifier.background(appScreenBackground()), containerColor = androidx.compose.ui.graphics.Color.Transparent,
         topBar = {
             TopAppBar(colors = appTopBarColors(),
@@ -296,6 +301,7 @@ fun GsmProfileSettingsScreen(
                 }, "Норма топлива", Modifier.fillMaxWidth(), enabled = enabled, singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
             }
+            if (winterCoefficient != null) item { winterCoefficient() }
         }
     }
 
@@ -395,12 +401,17 @@ private fun GsmChoiceMenu(title: String?, value: String, enabled: Boolean, items
 }
 
 @Composable
-private fun GsmReportMonth(value: String, enabled: Boolean, onChange: (String) -> Unit) {
+internal fun GsmReportMonth(
+    value: String,
+    enabled: Boolean,
+    label: String = "Стартовый месяц",
+    onChange: (String) -> Unit,
+) {
     val year = value.substringBefore('-').toIntOrNull() ?: 2026
     val month = value.substringAfter('-').toIntOrNull()?.coerceIn(1, 12) ?: 4
     val locale = remember { Locale.forLanguageTag("ru-RU") }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text("Стартовый месяц", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Box(Modifier.weight(1f)) {
                 GsmChoiceMenu(null, Month.of(month).getDisplayName(TextStyle.FULL_STANDALONE, locale).replaceFirstChar { it.titlecase(locale) }, enabled) { close ->

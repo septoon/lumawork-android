@@ -1,12 +1,15 @@
 package ru.lumastack.lumawork.data.gsm
 
 import java.io.IOException
+import java.time.YearMonth
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
 import okhttp3.Call
 import okhttp3.Callback
@@ -21,6 +24,17 @@ interface GsmProfileApi {
     suspend fun projects(token: String): List<GsmProjectOption>
     suspend fun save(token: String, profile: GsmProfile): GsmProfile
 }
+
+@Serializable
+data class GsmWinterCoefficient(
+    val month: String,
+    val percent: Double,
+    val months: List<Int>,
+    @SerialName("override") val manualOverride: Boolean? = null,
+    val enabled: Boolean,
+    val baseRate: Double,
+    val effectiveRate: Double,
+)
 
 sealed class GsmProfileFailure(message: String) : Exception(message) {
     class Validation(message: String) : GsmProfileFailure(message)
@@ -60,6 +74,31 @@ class OkHttpGsmProfileApi(
         ))
         val response = execute(request("profile", token, body.toString()))
         return GsmProfileCodec.profileObject(response)?.let(GsmProfileCodec::profile) ?: normalized
+    }
+
+    suspend fun winterCoefficient(token: String, month: YearMonth): GsmWinterCoefficient =
+        decodeWinterCoefficient(execute(request("winter-coefficient?month=$month", token)), month)
+
+    suspend fun setWinterCoefficient(token: String, month: YearMonth, manualOverride: Boolean?): GsmWinterCoefficient {
+        val body = buildJsonObject {
+            put("month", JsonPrimitive(month.toString()))
+            put("override", manualOverride?.let(::JsonPrimitive) ?: JsonNull)
+        }
+        val confirmed = decodeWinterCoefficient(execute(request("winter-coefficient", token, body.toString())), month)
+        if (confirmed.manualOverride != manualOverride) throw GsmProfileFailure.InvalidResponse
+        return confirmed
+    }
+
+    private fun decodeWinterCoefficient(value: JsonElement, month: YearMonth): GsmWinterCoefficient {
+        val result = try {
+            json.decodeFromJsonElement<GsmWinterCoefficient>(value)
+        } catch (_: IllegalArgumentException) {
+            throw GsmProfileFailure.InvalidResponse
+        }
+        if (result.month != month.toString() || !result.percent.isFinite() ||
+            !result.baseRate.isFinite() || !result.effectiveRate.isFinite() || result.months.any { it !in 1..12 }
+        ) throw GsmProfileFailure.InvalidResponse
+        return result
     }
 
     private fun request(resource: String, token: String, body: String? = null): Request {

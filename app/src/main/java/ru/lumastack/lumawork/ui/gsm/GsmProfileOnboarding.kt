@@ -59,7 +59,7 @@ fun GsmProfileOnboarding(session: AppSession, offline: Boolean, auto: AutoReposi
         properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false)) {
         CompositionLocalProvider(LocalOnBackPressedDispatcherOwner provides dispatcher) {
             Surface(Modifier.widthIn(max = 760.dp).fillMaxSize()) {
-                GsmProfileSettingsScreen(session, offline, auto, auth, onBack = { form = false }, importOnOpen = importOnOpen,
+                GsmProfileSettingsScreen(session, offline, auto, auth, onBack = { form = false }, importOnOpen = importOnOpen, showWinterCoefficient = false,
                     onSaved = { profile -> onProfileSaved(); fuel.setFuelTypes(session.user.id, profile.fuelTypes.ifEmpty { listOf(profile.fuelType) }) })
             }
         }

@@ -33,6 +33,7 @@ import ru.lumastack.lumawork.ui.theme.AppTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,6 +59,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import ru.lumastack.lumawork.data.admin.AdminGsmTemplate
+import ru.lumastack.lumawork.data.admin.AdminGsmWinterCoefficient
+import ru.lumastack.lumawork.data.admin.adminWinterPercentText
 import ru.lumastack.lumawork.data.admin.AdminServerImage
 import ru.lumastack.lumawork.data.admin.AdminFailure
 import ru.lumastack.lumawork.data.admin.AdminRepository
@@ -82,6 +85,7 @@ private enum class AdminSection(val title: String) { Overview("Сводка"), U
 
 data class AdminUiState(
     val snapshot: AdminSnapshot = AdminSnapshot(),
+    val winter: AdminGsmWinterUiState = AdminGsmWinterUiState(),
     val feedback: FeedbackSnapshot = FeedbackSnapshot(),
     val section: String = AdminSection.Overview.name,
     val selectedUser: AdminUser? = null,
@@ -114,6 +118,53 @@ class AdminViewModel(
 
     fun section(value: String) = mutable.update { it.copy(section = value) }
     fun refresh() = viewModelScope.launch { refresh(true) }
+    fun winterPercent(value: String) {
+        if (!session.user.can(AdminPermission.ReplaceGsmTemplate)) return
+        mutable.update { if (it.winter.busy) it else it.copy(winter = it.winter.copy(percent = value, notice = null)) }
+    }
+
+    fun winterMonth(month: Int) {
+        if (month !in 1..12 || !session.user.can(AdminPermission.ReplaceGsmTemplate)) return
+        mutable.update {
+            if (it.winter.busy) it else {
+                val months = it.winter.months
+                it.copy(winter = it.winter.copy(months = if (month in months) months - month else months + month, notice = null))
+            }
+        }
+    }
+
+    fun loadWinter() {
+        if (state.value.winter.saved == null && !offline && session.user.can(AdminPermission.ViewGsmTemplate)) {
+            requestWinter()
+        }
+    }
+
+    fun saveWinter() {
+        val winter = state.value.winter
+        val draft = winter.draft ?: return
+        if (winter.saved == null || draft == winter.saved || offline || !session.user.can(AdminPermission.ReplaceGsmTemplate)) return
+        requestWinter(draft)
+    }
+
+    private fun requestWinter(draft: AdminGsmWinterCoefficient? = null) {
+        if (state.value.winter.busy) return
+        mutable.update { it.copy(winter = it.winter.copy(busy = true, error = null, notice = null)) }
+        viewModelScope.launch {
+            try {
+                val value = if (draft == null) repository.gsmWinterCoefficient(session.token)
+                    else repository.setGsmWinterCoefficient(session.token, draft)
+                mutable.update { it.copy(winter = AdminGsmWinterUiState(
+                    saved = value, percent = adminWinterPercentText(value.percent), months = value.months.toSet(),
+                    notice = if (draft != null) "Настройки сохранены." else null,
+                )) }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                mutable.update { it.copy(winter = it.winter.copy(busy = false, error = error.userMessage())) }
+            }
+        }
+    }
+
     fun openUser(user: AdminUser) = mutable.update { it.copy(selectedUser = user, deleteConfirmation = "", error = null) }
     fun closeUser() = mutable.update { it.copy(selectedUser = null, deleteConfirmation = "") }
     fun deleteConfirmation(value: String) = mutable.update { it.copy(deleteConfirmation = value) }
@@ -287,11 +338,11 @@ fun AdminRoute(
         factory = AdminViewModel.factory(repository, feedbackRepository, session, startOffline),
     )
     val state by model.state.collectAsStateWithLifecycle()
-    AdminScreen(session, state, widthClass, model, modifier)
+    AdminScreen(session, state, widthClass, model, modifier, startOffline)
 }
 
 @Composable
-private fun AdminScreen(session: AppSession, state: AdminUiState, widthClass: AppWidthClass, model: AdminViewModel, modifier: Modifier) {
+private fun AdminScreen(session: AppSession, state: AdminUiState, widthClass: AppWidthClass, model: AdminViewModel, modifier: Modifier, offline: Boolean) {
     val background = appScreenBackground()
     val sections = buildList {
         if (session.user.can(AdminPermission.ViewOverview)) add(AdminSection.Overview)
@@ -302,6 +353,9 @@ private fun AdminScreen(session: AppSession, state: AdminUiState, widthClass: Ap
     }
     val selectedSection = runCatching { AdminSection.valueOf(state.section) }.getOrNull().takeIf { it in sections }
         ?: sections.firstOrNull()
+    LaunchedEffect(selectedSection) {
+        if (selectedSection == AdminSection.GsmTemplate) model.loadWinter()
+    }
     if (sections.isNotEmpty()) AppHeaderSegments(sections.map { it.title }, sections.indexOf(selectedSection),
         { model.section(sections[it].name) })
     AppRefreshContainer(modifier.fillMaxSize().background(background), isRefreshing = state.loading, onRefresh = model::refresh,
@@ -345,7 +399,20 @@ private fun AdminScreen(session: AppSession, state: AdminUiState, widthClass: Ap
                         }
                     }
                 }
-                AdminSection.GsmTemplate -> item { GsmTemplateCard(session, state.snapshot.gsmTemplate, state.saving, model) }
+                AdminSection.GsmTemplate -> {
+                    item {
+                        AdminGsmWinterCoefficientCard(
+                            state.winter,
+                            canEdit = session.user.can(AdminPermission.ReplaceGsmTemplate),
+                            offline = offline,
+                            onPercent = model::winterPercent,
+                            onMonth = model::winterMonth,
+                            onRetry = model::loadWinter,
+                            onSave = model::saveWinter,
+                        )
+                    }
+                    item { GsmTemplateCard(session, state.snapshot.gsmTemplate, state.saving, model) }
+                }
                 null -> Unit
                 AdminSection.Feedback -> {
                     items(state.feedback.messages, key = FeedbackMessage::id) { report ->
