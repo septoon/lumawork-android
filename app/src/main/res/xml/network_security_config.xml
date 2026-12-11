@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <domain-config>
+        <domain includeSubdomains="false">sd.servionica.ru</domain>
+        <trust-anchors>
+            <certificates src="system" />
+            <!-- Older Android system stores may lack GlobalSign Root R46. -->
+            <certificates src="@raw/globalsign_root_r46" />
+        </trust-anchors>
+    </domain-config>
+</network-security-config>
