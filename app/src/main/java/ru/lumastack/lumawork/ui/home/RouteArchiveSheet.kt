@@ -365,12 +365,21 @@ internal fun RouteArchiveSheet(
         var mileageDrafts by rememberSaveable(session.user.id, reportMonth, stateSaver = gsmDayMileageDraftsSaver) {
             mutableStateOf(emptyList<GsmDayMileageDraft>())
         }
+        var savedEstimates by rememberSaveable(session.user.id, reportMonth, stateSaver = gsmSavedEstimatesSaver) {
+            mutableStateOf(emptyMap<Int, Int>())
+        }
+        var submittedEstimateDays by rememberSaveable(session.user.id, reportMonth) { mutableStateOf(intArrayOf()) }
         var odometerError by remember(session.user.id, reportMonth) { mutableStateOf(false) }
         var sendError by remember(reportMonth) { mutableStateOf<String?>(null) }
         LaunchedEffect(session.user.id, reportMonth, offline) {
             if (offline || odometer != null) return@LaunchedEffect
             try {
-                odometer = repository.reportStartOdometer(session, reportMonth)?.toString().orEmpty()
+                val inputs = repository.reportInputs(session, reportMonth)
+                savedEstimates = inputs.estimatedMileage
+                mileageDrafts = savedEstimates.entries.sortedBy { it.key }.map { (day, estimate) ->
+                    GsmDayMileageDraft(day, estimatedKm = estimate.toString())
+                }
+                odometer = inputs.startOdometer?.toString().orEmpty()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -416,7 +425,7 @@ internal fun RouteArchiveSheet(
                     GsmDailyMileageFields(
                         month = YearMonth.parse(reportMonth),
                         drafts = mileageDrafts,
-                        enabled = !sendingReport && !offline,
+                        enabled = odometer != null && !sendingReport && !offline,
                         onChange = { mileageDrafts = it },
                     )
                     if (offline) Text("Для отправки требуется подключение к интернету.")
@@ -429,10 +438,20 @@ internal fun RouteArchiveSheet(
                 sendingReport = true
                 sendError = null
                 val submittedMonth = reportMonth
+                val changes = dailyMileage.mapNotNull { entry ->
+                    val changed = entry.estimatedKm != savedEstimates[entry.day] || entry.day in submittedEstimateDays
+                    val estimate = entry.estimatedKm?.takeIf { changed }
+                    if (estimate == null && entry.odometer == null) null else entry.copy(estimatedKm = estimate)
+                }
+                val remaining = dailyMileage.filter { it.estimatedKm != null }.map { it.day }.toSet()
+                val removed = (savedEstimates.keys + submittedEstimateDays.toSet() - remaining).sorted()
+                // A failed report or lost response may still have saved the estimates.
+                val edited = changes.mapNotNull { entry -> entry.day.takeIf { entry.estimatedKm != null } }
+                submittedEstimateDays = (submittedEstimateDays.toSet() + edited + removed).toIntArray()
                 scope.launch {
                     try {
                         val message = repository.sendGsmReport(
-                            session, submittedMonth, submittedOdometer, endOdometer, dailyMileage,
+                            session, submittedMonth, submittedOdometer, endOdometer, changes, removed,
                         ).message
                         gsmOpen = false
                         if (embedded) onReportMessage(message) else reportMessage = message
@@ -466,6 +485,11 @@ private data class GsmDayMileageDraft(val day: Int, val odometer: String = "", v
 private val gsmDayMileageDraftsSaver = listSaver<List<GsmDayMileageDraft>, String>(
     save = { drafts -> drafts.flatMap { listOf(it.day.toString(), it.odometer, it.estimatedKm) } },
     restore = { values -> values.chunked(3).map { (day, odometer, estimated) -> GsmDayMileageDraft(day.toInt(), odometer, estimated) } },
+)
+
+private val gsmSavedEstimatesSaver = listSaver<Map<Int, Int>, Int>(
+    save = { estimates -> estimates.flatMap { (day, km) -> listOf(day, km) } },
+    restore = { values -> values.chunked(2).associate { (day, km) -> day to km } },
 )
 
 @Composable

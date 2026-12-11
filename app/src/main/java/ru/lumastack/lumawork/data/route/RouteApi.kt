@@ -41,10 +41,11 @@ interface RouteApi {
     suspend fun fetchHistory(token: String, beforeDate: String, settings: RouteSettings): List<RouteDayRecord> = emptyList()
     suspend fun fetchOfficeAddresses(token: String): List<String> = emptyList()
     suspend fun suggestedOdometer(token: String, month: String): Int? = null
-    suspend fun reportStartOdometer(token: String, month: String): Int? = null
+    suspend fun reportInputs(token: String, month: String): GsmReportInputs = GsmReportInputs()
     suspend fun sendGsmReport(
         token: String, month: String, startOdometer: Int? = null, endOdometer: Int? = null,
         dailyMileage: List<GsmReportDayMileage> = emptyList(),
+        removedEstimatedMileageDays: List<Int> = emptyList(),
     ): GsmReportResult = throw RouteFailure.InvalidResponse
     suspend fun excludedDates(token: String): Set<String> = emptySet()
     suspend fun deleteDay(token: String, date: String) { throw RouteFailure.InvalidResponse }
@@ -55,6 +56,11 @@ interface RouteApi {
 }
 
 data class GsmReportDayMileage(val day: Int, val odometer: Int?, val estimatedKm: Int?)
+
+data class GsmReportInputs(
+    val startOdometer: Int? = null,
+    val estimatedMileage: Map<Int, Int> = emptyMap(),
+)
 
 @Serializable
 data class GsmDeliverySettings(
@@ -130,22 +136,31 @@ class OkHttpRouteApi(
     }
 
     override suspend fun suggestedOdometer(token: String, month: String): Int? =
-        fetchGsmOdometer(token, month, "/api/v2/gsm/odometer-suggestion")
+        fetchGsmOdometerData(token, month, "/api/v2/gsm/odometer-suggestion")?.int("startOdometer")?.takeIf { it >= 0 }
 
-    override suspend fun reportStartOdometer(token: String, month: String): Int? =
-        fetchGsmOdometer(token, month, "/api/v2/gsm/report/start-odometer")
+    override suspend fun reportInputs(token: String, month: String): GsmReportInputs {
+        val raw = fetchGsmOdometerData(token, month, "/api/v2/gsm/report/start-odometer") ?: return GsmReportInputs()
+        val days = 1..java.time.YearMonth.parse(month).lengthOfMonth()
+        val estimates = (raw["dailyMileage"] as? JsonArray)?.objects().orEmpty().mapNotNull { item ->
+            val day = item.int("day")?.takeIf { it in days } ?: return@mapNotNull null
+            val estimate = item.int("estimatedKm")?.takeIf { it >= 0 } ?: return@mapNotNull null
+            day to estimate
+        }.toMap()
+        return GsmReportInputs(raw.int("startOdometer")?.takeIf { it >= 0 }, estimates)
+    }
 
-    private suspend fun fetchGsmOdometer(token: String, month: String, path: String): Int? {
+    private suspend fun fetchGsmOdometerData(token: String, month: String, path: String): JsonObject? {
         java.time.YearMonth.parse(month)
         return execute(requestBuilder("$path?month=$month", token).get().build()).use { response ->
             val raw = json.parseToJsonElement(requireSuccess(response)).jsonObject
-            raw.int("startOdometer")?.takeIf { it >= 0 && raw.string("month") == month }
+            raw.takeIf { it.string("month") == month }
         }
     }
 
     override suspend fun sendGsmReport(
         token: String, month: String, startOdometer: Int?, endOdometer: Int?,
         dailyMileage: List<GsmReportDayMileage>,
+        removedEstimatedMileageDays: List<Int>,
     ): GsmReportResult {
         java.time.YearMonth.parse(month)
         val body = buildJsonObject {
@@ -161,8 +176,12 @@ class OkHttpRouteApi(
                     })
                 }
             })
+            if (removedEstimatedMileageDays.isNotEmpty()) {
+                put("removedEstimatedMileageDays", JsonArray(removedEstimatedMileageDays.map { JsonPrimitive(it) }))
+            }
         }.toString().toRequestBody(JSON_MEDIA_TYPE)
-        val path = if (dailyMileage.isEmpty()) "/api/v2/gsm/report" else "/api/v2/gsm/report/daily-mileage"
+        val hasDailyEdits = dailyMileage.isNotEmpty() || removedEstimatedMileageDays.isNotEmpty()
+        val path = if (hasDailyEdits) "/api/v2/gsm/report/daily-mileage" else "/api/v2/gsm/report"
         val request = requestBuilder(path, token).post(body).build()
         return execute(request, timeoutSeconds = 60).use { response ->
             val raw = json.parseToJsonElement(requireSuccess(response)).jsonObject

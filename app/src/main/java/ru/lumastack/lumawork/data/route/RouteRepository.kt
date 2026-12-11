@@ -124,11 +124,11 @@ class RouteRepository(
     }
 
     suspend fun suggestedOdometer(session: AppSession, month: String): Int? = api.suggestedOdometer(session.token, month)
-    suspend fun reportStartOdometer(session: AppSession, month: String): Int? = api.reportStartOdometer(session.token, month)
+    suspend fun reportInputs(session: AppSession, month: String): GsmReportInputs = api.reportInputs(session.token, month)
     suspend fun sendGsmReport(
         session: AppSession, month: String, startOdometer: Int, endOdometer: Int?,
-        dailyMileage: List<GsmReportDayMileage>,
-    ): GsmReportResult = api.sendGsmReport(session.token, month, startOdometer, endOdometer, dailyMileage)
+        dailyMileage: List<GsmReportDayMileage>, removedEstimatedMileageDays: List<Int>,
+    ): GsmReportResult = api.sendGsmReport(session.token, month, startOdometer, endOdometer, dailyMileage, removedEstimatedMileageDays)
     suspend fun officeAddresses(session: AppSession): List<String> = api.fetchOfficeAddresses(session.token)
     suspend fun hasOdometerSetting(session: AppSession, month: String): Boolean = cache.hasOdometerSetting(session.user.id, month)
     suspend fun readOdometer(session: AppSession, month: String): Int? = cache.readOdometer(session.user.id, month)

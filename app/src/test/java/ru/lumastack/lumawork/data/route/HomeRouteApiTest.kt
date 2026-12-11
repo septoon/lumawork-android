@@ -139,12 +139,23 @@ class HomeRouteApiTest {
         )
         Unit
     }
-    @Test fun `GSM report loads the starting odometer for the selected month`() = runBlocking {
-        val api = OkHttpRouteApi("https://api.test", client("""{"month":"2026-10","startOdometer":123456}""") { request ->
+    @Test fun `GSM report loads the starting odometer and estimates for the selected month`() = runBlocking {
+        val api = OkHttpRouteApi("https://api.test", client("""{"month":"2026-10","startOdometer":123456,"dailyMileage":[{"day":9,"estimatedKm":0},{"day":31,"estimatedKm":23}]}""") { request ->
             assertEquals("/api/v2/gsm/report/start-odometer", request.url.encodedPath)
             assertEquals("2026-10", request.url.queryParameter("month"))
         })
-        assertEquals(123456, api.reportStartOdometer("token", "2026-10"))
+        assertEquals(GsmReportInputs(123456, mapOf(9 to 0, 31 to 23)), api.reportInputs("token", "2026-10"))
+    }
+    @Test fun `GSM report sends an explicit removal without any daily entries`() = runBlocking {
+        val api = OkHttpRouteApi("https://api.test", client("""{"success":true,"status":"SENT"}""") { request ->
+            assertEquals("/api/v2/gsm/report/daily-mileage", request.url.encodedPath)
+            val payload = Json.parseToJsonElement(Buffer().also { request.body!!.writeTo(it) }.readUtf8())
+            assertEquals(Json.parseToJsonElement(
+                """{"month":"2026-10","startOdometer":100,"removedEstimatedMileageDays":[9]}""",
+            ), payload)
+        })
+        api.sendGsmReport("token", "2026-10", startOdometer = 100, removedEstimatedMileageDays = listOf(9))
+        Unit
     }
     @Test fun `fuel type is sent and survives server round trip`() = runBlocking {
         val json = Json { ignoreUnknownKeys = true }
