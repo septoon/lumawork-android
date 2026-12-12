@@ -105,57 +105,71 @@ class HomeRouteApiTest {
     @Test fun `GSM report sends the selected month and both odometers`() = runBlocking {
         val api = OkHttpRouteApi("https://api.test", client("""{"success":true,"status":"SENT","outputFileName":"report.xlsx","sentToEmail":"user@example.com"}""") { request ->
             assertEquals("/api/v2/gsm/report", request.url.encodedPath)
-            val payload = Json.parseToJsonElement(Buffer().also { request.body!!.writeTo(it) }.readUtf8()).jsonObject
-            assertEquals("2026-10", payload["month"]!!.jsonPrimitive.content)
-            assertEquals(JsonPrimitive(0), payload["startOdometer"])
-            assertEquals(JsonPrimitive(120), payload["endOdometer"])
+            assertEquals("POST", request.method)
+            val payload = Json.parseToJsonElement(Buffer().also { request.body!!.writeTo(it) }.readUtf8())
+            assertEquals(Json.parseToJsonElement(
+                """{"month":"2026-10","startOdometer":0,"endOdometer":120}""",
+            ), payload)
         })
         assertEquals("report.xlsx отправлен на user@example.com.", api.sendGsmReport("token", "2026-10", 0, 120).message)
     }
-    @Test fun `GSM report sends dated readings and preserves a manual zero estimate`() = runBlocking {
-        val api = OkHttpRouteApi("https://api.test", client("""{"success":true,"status":"SENT"}""") { request ->
-            assertEquals("/api/v2/gsm/report/daily-mileage", request.url.encodedPath)
-            val payload = Json.parseToJsonElement(Buffer().also { request.body!!.writeTo(it) }.readUtf8())
-            assertEquals(Json.parseToJsonElement(
-                """{"month":"2028-02","startOdometer":100,"dailyMileage":[{"day":12,"odometer":125},{"day":29,"estimatedKm":0}]}""",
-            ), payload)
-        })
-        api.sendGsmReport("token", "2028-02", startOdometer = 100, dailyMileage = listOf(
-            GsmReportDayMileage(12, 125, null), GsmReportDayMileage(29, null, 0),
-        ))
-        Unit
-    }
-    @Test fun `GSM report sends the closing odometer and the last day estimate together`() = runBlocking {
-        val api = OkHttpRouteApi("https://api.test", client("""{"success":true,"status":"SENT"}""") { request ->
-            assertEquals("/api/v2/gsm/report/daily-mileage", request.url.encodedPath)
-            val payload = Json.parseToJsonElement(Buffer().also { request.body!!.writeTo(it) }.readUtf8())
-            assertEquals(Json.parseToJsonElement(
-                """{"month":"2028-02","startOdometer":100,"endOdometer":150,"dailyMileage":[{"day":29,"estimatedKm":7}]}""",
-            ), payload)
-        })
-        api.sendGsmReport(
-            "token", "2028-02", startOdometer = 100, endOdometer = 150,
-            dailyMileage = listOf(GsmReportDayMileage(29, null, 7)),
-        )
-        Unit
-    }
-    @Test fun `GSM report loads the starting odometer and estimates for the selected month`() = runBlocking {
-        val api = OkHttpRouteApi("https://api.test", client("""{"month":"2026-10","startOdometer":123456,"dailyMileage":[{"day":9,"estimatedKm":0},{"day":31,"estimatedKm":23}]}""") { request ->
+    @Test fun `GSM report loads both daily fields including last day readings and manual zero`() = runBlocking {
+        val response = """{"month":"2028-02","startOdometer":123,"dailyMileage":[{"day":29,"odometer":150,"estimatedKm":0},{"day":9,"odometer":139}]}"""
+        val api = OkHttpRouteApi("https://api.test", client(response) { request ->
+            assertEquals("GET", request.method)
             assertEquals("/api/v2/gsm/report/start-odometer", request.url.encodedPath)
-            assertEquals("2026-10", request.url.queryParameter("month"))
+            assertEquals("2028-02", request.url.queryParameter("month"))
         })
-        assertEquals(GsmReportInputs(123456, mapOf(9 to 0, 31 to 23)), api.reportInputs("token", "2026-10"))
+        assertEquals(
+            GsmReportInputs(123, listOf(GsmReportDayMileage(9, odometer = 139), GsmReportDayMileage(29, 150, 0))),
+            api.reportInputs("token", "2028-02"),
+        )
     }
-    @Test fun `GSM report sends an explicit removal without any daily entries`() = runBlocking {
-        val api = OkHttpRouteApi("https://api.test", client("""{"success":true,"status":"SENT"}""") { request ->
+    @Test fun `saving a GSM day patches only changed fields and returns the server snapshot`() = runBlocking {
+        val response = """{"month":"2028-02","dailyMileage":[{"day":7,"estimatedKm":3},{"day":29,"odometer":153,"estimatedKm":0}]}"""
+        val api = OkHttpRouteApi("https://api.test", client(response) { request ->
+            assertEquals("PATCH", request.method)
             assertEquals("/api/v2/gsm/report/daily-mileage", request.url.encodedPath)
             val payload = Json.parseToJsonElement(Buffer().also { request.body!!.writeTo(it) }.readUtf8())
             assertEquals(Json.parseToJsonElement(
-                """{"month":"2026-10","startOdometer":100,"removedEstimatedMileageDays":[9]}""",
+                """{"month":"2028-02","day":29,"estimatedKm":0}""",
             ), payload)
         })
-        api.sendGsmReport("token", "2026-10", startOdometer = 100, removedEstimatedMileageDays = listOf(9))
-        Unit
+        val original = GsmReportDayMileage(29, odometer = 150)
+        assertEquals(
+            listOf(GsmReportDayMileage(7, estimatedKm = 3), GsmReportDayMileage(29, 153, 0)),
+            api.saveGsmMileageDay("token", "2028-02", original, original.copy(estimatedKm = 0)),
+        )
+    }
+    @Test fun `clearing both GSM day values sends explicit nulls and removes the date`() = runBlocking {
+        val api = OkHttpRouteApi("https://api.test", client("""{"month":"2026-10","dailyMileage":[]}""") { request ->
+            assertEquals("PATCH", request.method)
+            val payload = Json.parseToJsonElement(Buffer().also { request.body!!.writeTo(it) }.readUtf8())
+            assertEquals(Json.parseToJsonElement(
+                """{"month":"2026-10","day":9,"odometer":null,"estimatedKm":null}""",
+            ), payload)
+        })
+        assertTrue(api.saveGsmMileageDay(
+            "token", "2026-10", GsmReportDayMileage(9, 100, 0), GsmReportDayMileage(9),
+        ).isEmpty())
+    }
+    @Test fun `GSM daily save requires a matching month and confirmation of changed values`() = runBlocking {
+        val responses = listOf(
+            """{"month":"2026-09","dailyMileage":[{"day":9,"estimatedKm":0}]}""",
+            """{"month":"2026-10","dailyMileage":[{"day":9,"estimatedKm":7}]}""",
+            """{"month":"2026-10"}""",
+        )
+        for (response in responses) {
+            val api = OkHttpRouteApi("https://api.test", client(response))
+            try {
+                api.saveGsmMileageDay(
+                    "token", "2026-10", GsmReportDayMileage(9), GsmReportDayMileage(9, estimatedKm = 0),
+                )
+                fail("The server must confirm the save")
+            } catch (failure: RouteFailure.Http) {
+                assertEquals("Сервер не подтвердил сохранение пробега.", failure.message)
+            }
+        }
     }
     @Test fun `fuel type is sent and survives server round trip`() = runBlocking {
         val json = Json { ignoreUnknownKeys = true }

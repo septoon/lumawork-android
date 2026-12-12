@@ -15,6 +15,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
@@ -95,7 +96,6 @@ internal fun RouteArchiveSheet(
     var monthPickerOpen by rememberSaveable { mutableStateOf(false) }
     var gsmOpen by rememberSaveable { mutableStateOf(false) }
     var reportMonth by rememberSaveable { mutableStateOf(monthKey) }
-    var sendingReport by remember { mutableStateOf(false) }
     var reportMessage by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
@@ -359,207 +359,318 @@ internal fun RouteArchiveSheet(
         monthKey = it; selectedDay = null; monthPickerOpen = false
     })
     if (gsmOpen) {
-        var selectingMonth by rememberSaveable { mutableStateOf(false) }
-        var odometer by rememberSaveable(session.user.id, reportMonth) { mutableStateOf<String?>(null) }
-        var endOdometerText by rememberSaveable(session.user.id, reportMonth) { mutableStateOf("") }
-        var mileageDrafts by rememberSaveable(session.user.id, reportMonth, stateSaver = gsmDayMileageDraftsSaver) {
-            mutableStateOf(emptyList<GsmDayMileageDraft>())
+        key(session.user.id, reportMonth) {
+            GsmReportDialog(
+                month = reportMonth,
+                session = session,
+                offline = offline,
+                repository = repository,
+                onSelectMonth = { reportMonth = it },
+                onDismiss = { gsmOpen = false },
+                onSent = { message ->
+                    gsmOpen = false
+                    if (embedded) onReportMessage(message) else reportMessage = message
+                },
+            )
         }
-        var savedEstimates by rememberSaveable(session.user.id, reportMonth, stateSaver = gsmSavedEstimatesSaver) {
-            mutableStateOf(emptyMap<Int, Int>())
+    }
+}
+
+private val gsmDailyMileageSaver = listSaver<List<GsmReportDayMileage>, Int>(
+    save = { entries -> entries.flatMap { listOf(it.day, it.odometer ?: -1, it.estimatedKm ?: -1) } },
+    restore = { values ->
+        values.chunked(3).map { (day, reading, estimate) ->
+            GsmReportDayMileage(day, reading.takeIf { it >= 0 }, estimate.takeIf { it >= 0 })
         }
-        var submittedEstimateDays by rememberSaveable(session.user.id, reportMonth) { mutableStateOf(intArrayOf()) }
-        var odometerError by remember(session.user.id, reportMonth) { mutableStateOf(false) }
-        var sendError by remember(reportMonth) { mutableStateOf<String?>(null) }
-        LaunchedEffect(session.user.id, reportMonth, offline) {
-            if (offline || odometer != null) return@LaunchedEffect
-            try {
-                val inputs = repository.reportInputs(session, reportMonth)
-                savedEstimates = inputs.estimatedMileage
-                mileageDrafts = savedEstimates.entries.sortedBy { it.key }.map { (day, estimate) ->
-                    GsmDayMileageDraft(day, estimatedKm = estimate.toString())
-                }
-                odometer = inputs.startOdometer?.toString().orEmpty()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                odometerError = true
-                odometer = ""
-            }
+    },
+)
+
+@Composable
+private fun GsmReportDialog(
+    month: String,
+    session: AppSession,
+    offline: Boolean,
+    repository: RouteRepository,
+    onSelectMonth: (String) -> Unit,
+    onDismiss: () -> Unit,
+    onSent: (String) -> Unit,
+) {
+    var selectingMonth by rememberSaveable { mutableStateOf(false) }
+    var showMileage by rememberSaveable { mutableStateOf(false) }
+    var odometer by rememberSaveable { mutableStateOf("") }
+    var endOdometerText by rememberSaveable { mutableStateOf("") }
+    var dailyMileage by rememberSaveable(stateSaver = gsmDailyMileageSaver) { mutableStateOf(emptyList()) }
+    var inputsLoaded by rememberSaveable { mutableStateOf(false) }
+    var odometerError by remember { mutableStateOf(false) }
+    var loadAttempt by remember { mutableIntStateOf(0) }
+    var sending by remember { mutableStateOf(false) }
+    var sendError by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    val period = remember(month) { YearMonth.parse(month) }
+
+    LaunchedEffect(offline, loadAttempt) {
+        if (offline || inputsLoaded) return@LaunchedEffect
+        odometerError = false
+        try {
+            val inputs = repository.reportInputs(session, month)
+            if (odometer.isEmpty()) odometer = inputs.startOdometer?.toString().orEmpty()
+            dailyMileage = inputs.dailyMileage
+            inputsLoaded = true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            odometerError = true
         }
-        val startOdometer = odometer?.toIntOrNull()
-        val endOdometer = endOdometerText.toIntOrNull()
-        val reversedOdometers = startOdometer != null && endOdometer != null && endOdometer < startOdometer
-        val dailyMileage = mileageDrafts.mapNotNull { it.entry }
-        val canSend = !sendingReport && !offline && startOdometer != null && !reversedOdometers &&
-            (endOdometerText.isEmpty() || endOdometer != null) && dailyMileage.size == mileageDrafts.size
-        AlertDialog(onDismissRequest = { if (!sendingReport) gsmOpen = false }, title = { Text("ГСМ отчет") },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("Выберите месяц и отправьте отчет на почту.")
-                    TextButton(onClick = { selectingMonth = true }, enabled = !sendingReport) { Text(reportMonth) }
-                    AppTextField(
-                        value = odometer.orEmpty(),
-                        onValueChange = { if (it.length <= 10 && it.all { digit -> digit in '0'..'9' }) odometer = it },
-                        label = "Стартовый одометр, км",
-                        placeholder = if (odometer == null && !offline) "Загрузка…" else "Введите пробег",
-                        enabled = odometer != null && !sendingReport && !offline,
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    )
-                    if (odometerError) Text("Не удалось загрузить одометр. Введите пробег вручную.")
-                    if (!odometer.isNullOrEmpty() && startOdometer == null) {
-                        Text("Введите значение до 2 147 483 647 км.", color = MaterialTheme.colorScheme.error)
-                    }
-                    GsmMileageField(
-                        endOdometerText,
-                        { endOdometerText = it },
-                        "Одометр на конец месяца, км",
-                        !sendingReport && !offline,
-                    )
-                    if (endOdometerText.isNotEmpty() && endOdometer == null) {
-                        Text("Введите значение до 2 147 483 647 км.", color = MaterialTheme.colorScheme.error)
-                    } else if (reversedOdometers) {
-                        Text("Одометр на конец месяца должен быть не меньше стартового.", color = MaterialTheme.colorScheme.error)
-                    }
-                    GsmDailyMileageFields(
-                        month = YearMonth.parse(reportMonth),
-                        drafts = mileageDrafts,
-                        enabled = odometer != null && !sendingReport && !offline,
-                        onChange = { mileageDrafts = it },
-                    )
-                    if (offline) Text("Для отправки требуется подключение к интернету.")
-                    sendError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                    if (sendingReport) LinearProgressIndicator(Modifier.fillMaxWidth())
-                }
+    }
+
+    if (showMileage) {
+        GsmDailyMileageDialog(
+            month = period,
+            entries = dailyMileage,
+            offline = offline,
+            onBack = { showMileage = false },
+            onSave = { original, edited ->
+                dailyMileage = repository.saveGsmMileageDay(session, month, original, edited)
             },
-            confirmButton = { TextButton(enabled = canSend, onClick = {
-                val submittedOdometer = startOdometer ?: return@TextButton
-                sendingReport = true
-                sendError = null
-                val submittedMonth = reportMonth
-                val changes = dailyMileage.mapNotNull { entry ->
-                    val changed = entry.estimatedKm != savedEstimates[entry.day] || entry.day in submittedEstimateDays
-                    val estimate = entry.estimatedKm?.takeIf { changed }
-                    if (estimate == null && entry.odometer == null) null else entry.copy(estimatedKm = estimate)
+        )
+        return
+    }
+
+    val fieldsEnabled = (inputsLoaded || odometerError) && !sending && !offline
+    val startOdometer = odometer.toIntOrNull()
+    val endOdometer = endOdometerText.toIntOrNull()
+    val reversedOdometers = startOdometer != null && endOdometer != null && endOdometer < startOdometer
+    val duplicateEnd = endOdometer != null && dailyMileage.any { it.day == period.lengthOfMonth() && it.odometer != null }
+    val canSend = fieldsEnabled && startOdometer != null && !reversedOdometers && !duplicateEnd &&
+        (endOdometerText.isEmpty() || endOdometer != null)
+    AlertDialog(
+        onDismissRequest = { if (!sending) onDismiss() },
+        title = { Text("ГСМ отчет") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("Выберите месяц и отправьте отчет на почту.")
+                TextButton(onClick = { selectingMonth = true }, enabled = !sending) { Text(month) }
+                GsmMileageField(
+                    odometer, { odometer = it }, "Стартовый одометр, км", fieldsEnabled,
+                    placeholder = if (!inputsLoaded && !odometerError && !offline) "Загрузка…" else "Введите пробег",
+                )
+                if (odometerError) Text("Не удалось загрузить одометр. Введите пробег вручную.")
+                if (odometer.isNotEmpty() && startOdometer == null) {
+                    Text("Введите значение до 2 147 483 647 км.", color = MaterialTheme.colorScheme.error)
                 }
-                val remaining = dailyMileage.filter { it.estimatedKm != null }.map { it.day }.toSet()
-                val removed = (savedEstimates.keys + submittedEstimateDays.toSet() - remaining).sorted()
-                // A failed report or lost response may still have saved the estimates.
-                val edited = changes.mapNotNull { entry -> entry.day.takeIf { entry.estimatedKm != null } }
-                submittedEstimateDays = (submittedEstimateDays.toSet() + edited + removed).toIntArray()
+                GsmMileageField(endOdometerText, { endOdometerText = it }, "Одометр на конец месяца, км", fieldsEnabled)
+                val endError = when {
+                    endOdometerText.isNotEmpty() && endOdometer == null -> "Введите значение до 2 147 483 647 км."
+                    duplicateEnd -> "Одометр за последний день уже указан в «Пробеге по дням». Оставьте одно показание."
+                    reversedOdometers -> "Одометр на конец месяца должен быть не меньше стартового."
+                    else -> null
+                }
+                endError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                if (odometerError) {
+                    TextButton(onClick = { odometerError = false; loadAttempt++ }, enabled = !sending && !offline) {
+                        Text("Пробег по дням · Повторить загрузку")
+                    }
+                } else {
+                    GsmMileageRow(
+                        title = "Пробег по дням",
+                        enabled = inputsLoaded && !sending && !offline,
+                        onClick = { showMileage = true },
+                    ) {
+                        if (inputsLoaded) Text(dailyMileage.size.toString())
+                        else if (!offline) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                    }
+                }
+                if (offline) Text("Для отправки требуется подключение к интернету.")
+                sendError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                if (sending) LinearProgressIndicator(Modifier.fillMaxWidth())
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = canSend, onClick = {
+                if (sending) return@TextButton
+                val submittedOdometer = startOdometer ?: return@TextButton
+                sending = true
+                sendError = null
                 scope.launch {
                     try {
-                        val message = repository.sendGsmReport(
-                            session, submittedMonth, submittedOdometer, endOdometer, changes, removed,
-                        ).message
-                        gsmOpen = false
-                        if (embedded) onReportMessage(message) else reportMessage = message
+                        onSent(repository.sendGsmReport(session, month, submittedOdometer, endOdometer).message)
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (failure: Exception) {
                         sendError = (failure as? RouteFailure)?.message ?: "Не удалось отправить ГСМ отчет."
                     } finally {
-                        sendingReport = false
+                        sending = false
                     }
                 }
-            }) { Text(if (sendingReport) "Отправляем…" else "Отправить ГСМ отчет") } },
-            dismissButton = { TextButton(onClick = { gsmOpen = false }, enabled = !sendingReport) { Text("Отмена") } })
-        if (selectingMonth) RouteMonthPicker(reportMonth, onDismiss = { selectingMonth = false }, onSelect = {
-            reportMonth = it; selectingMonth = false
-        })
-    }
-}
-
-private data class GsmDayMileageDraft(val day: Int, val odometer: String = "", val estimatedKm: String = "") {
-    val entry: GsmReportDayMileage?
-        get() {
-            val reading = odometer.toIntOrNull()
-            val estimate = estimatedKm.toIntOrNull()
-            if ((odometer.isNotEmpty() && reading == null) || (estimatedKm.isNotEmpty() && estimate == null)) return null
-            if (reading == null && estimate == null) return null
-            return GsmReportDayMileage(day, reading, estimate)
-        }
-}
-
-private val gsmDayMileageDraftsSaver = listSaver<List<GsmDayMileageDraft>, String>(
-    save = { drafts -> drafts.flatMap { listOf(it.day.toString(), it.odometer, it.estimatedKm) } },
-    restore = { values -> values.chunked(3).map { (day, odometer, estimated) -> GsmDayMileageDraft(day.toInt(), odometer, estimated) } },
-)
-
-private val gsmSavedEstimatesSaver = listSaver<Map<Int, Int>, Int>(
-    save = { estimates -> estimates.flatMap { (day, km) -> listOf(day, km) } },
-    restore = { values -> values.chunked(2).associate { (day, km) -> day to km } },
-)
-
-@Composable
-private fun GsmDailyMileageFields(
-    month: YearMonth,
-    drafts: List<GsmDayMileageDraft>,
-    enabled: Boolean,
-    onChange: (List<GsmDayMileageDraft>) -> Unit,
-) {
-    var choosingDay by remember(month) { mutableStateOf(false) }
-    val lastDay = month.lengthOfMonth()
-    val availableDays = (1..lastDay).filter { day -> drafts.none { it.day == day } }
-    val dateFormat = DateTimeFormatter.ofPattern("dd.MM", Locale.forLanguageTag("ru"))
-    Text("Пробег по дням", style = MaterialTheme.typography.titleSmall)
-    Text(
-        "Одометр на конец дня. Оценочный пробег заменяет автоматическую оценку за этот день.",
-        style = MaterialTheme.typography.bodySmall,
+            }) { Text(if (sending) "Отправляем…" else "Отправить ГСМ отчет") }
+        },
+        dismissButton = { TextButton(onClick = { if (!sending) onDismiss() }, enabled = !sending) { Text("Отмена") } },
     )
-    for (draft in drafts) {
-        key(draft.day) {
-            fun update(updated: GsmDayMileageDraft) = onChange(drafts.map { if (it.day == draft.day) updated else it })
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(month.atDay(draft.day).format(dateFormat), modifier = Modifier.weight(1f))
-                    TextButton(enabled = enabled, onClick = { onChange(drafts.filterNot { it.day == draft.day }) }) {
-                        Text("Удалить")
+    if (selectingMonth) RouteMonthPicker(month, onDismiss = { selectingMonth = false }, onSelect = {
+        selectingMonth = false
+        onSelectMonth(it)
+    })
+}
+
+@Composable
+private fun GsmDailyMileageDialog(
+    month: YearMonth,
+    entries: List<GsmReportDayMileage>,
+    offline: Boolean,
+    onBack: () -> Unit,
+    onSave: suspend (GsmReportDayMileage, GsmReportDayMileage) -> Unit,
+) {
+    var selectedDay by rememberSaveable { mutableStateOf<Int?>(null) }
+    var choosingDay by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState()
+    val dateFormat = remember { DateTimeFormatter.ofPattern("dd.MM.yyyy", Locale.forLanguageTag("ru")) }
+    fun dateLabel(day: Int) = month.atDay(day).format(dateFormat)
+    val day = selectedDay
+    if (day != null) {
+        val original = entries.firstOrNull { it.day == day } ?: GsmReportDayMileage(day)
+        GsmMileageDayEditor(
+            title = dateLabel(day),
+            original = original,
+            offline = offline,
+            onBack = { selectedDay = null },
+            onSave = onSave,
+        )
+        return
+    }
+
+    val availableDays = (1..month.lengthOfMonth()).filter { day -> entries.none { it.day == day } }
+    AlertDialog(
+        onDismissRequest = onBack,
+        title = { Text("Пробег по дням") },
+        text = {
+            LazyColumn(state = listState, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                item {
+                    Box {
+                        TextButton(onClick = { choosingDay = true }, enabled = !offline && availableDays.isNotEmpty()) {
+                            Text("Добавить день")
+                        }
+                        DropdownMenu(
+                            expanded = choosingDay,
+                            onDismissRequest = { choosingDay = false },
+                            modifier = Modifier.heightIn(max = 320.dp),
+                        ) {
+                            availableDays.forEach { available ->
+                                DropdownMenuItem(text = { Text(dateLabel(available)) }, onClick = {
+                                    choosingDay = false
+                                    selectedDay = available
+                                })
+                            }
+                        }
                     }
                 }
-                if (draft.day == lastDay) {
+                items(entries, key = { it.day }) { entry ->
+                    GsmMileageRow(title = dateLabel(entry.day), onClick = { selectedDay = entry.day }) {
+                        Column(horizontalAlignment = Alignment.End) {
+                            entry.odometer?.let { Text("Одометр $it км", style = MaterialTheme.typography.bodySmall) }
+                            entry.estimatedKm?.let { Text("Оценка $it км", style = MaterialTheme.typography.bodySmall) }
+                        }
+                    }
+                }
+                item {
                     Text(
-                        "Одометр за этот день укажите в поле «Одометр на конец месяца».",
+                        "Оценочный пробег заменяет автоматическую оценку за этот день.",
                         style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(top = 8.dp),
                     )
-                } else {
-                    GsmMileageField(draft.odometer, { update(draft.copy(odometer = it)) }, "Одометр, км", enabled)
-                }
-                GsmMileageField(draft.estimatedKm, { update(draft.copy(estimatedKm = it)) }, "Оценочный пробег, км", enabled)
-                if (draft.entry == null) {
-                    val hint = if (draft.day == lastDay) "Введите оценочный пробег от 0 до 2 147 483 647 км."
-                        else "Заполните хотя бы одно поле. Максимум 2 147 483 647 км."
-                    Text(hint, style = MaterialTheme.typography.bodySmall)
                 }
             }
-        }
-    }
-    Box {
-        TextButton(onClick = { choosingDay = true }, enabled = enabled && availableDays.isNotEmpty()) {
-            Text("Добавить день")
-        }
-        DropdownMenu(expanded = choosingDay, onDismissRequest = { choosingDay = false }, modifier = Modifier.heightIn(max = 320.dp)) {
-            availableDays.forEach { day ->
-                DropdownMenuItem(
-                    text = { Text(month.atDay(day).format(dateFormat)) },
-                    onClick = {
-                        onChange((drafts + GsmDayMileageDraft(day)).sortedBy { it.day })
-                        choosingDay = false
-                    },
-                )
-            }
-        }
+        },
+        confirmButton = { TextButton(onClick = onBack) { Text("Назад") } },
+    )
+}
+
+@Composable
+private fun GsmMileageRow(
+    title: String,
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+    details: @Composable () -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .heightIn(min = 48.dp).padding(vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+        details()
+        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, modifier = Modifier.size(20.dp))
     }
 }
 
 @Composable
-private fun GsmMileageField(value: String, onChange: (String) -> Unit, label: String, enabled: Boolean) {
+private fun GsmMileageDayEditor(
+    title: String,
+    original: GsmReportDayMileage,
+    offline: Boolean,
+    onBack: () -> Unit,
+    onSave: suspend (GsmReportDayMileage, GsmReportDayMileage) -> Unit,
+) {
+    var odometer by rememberSaveable(original.day) { mutableStateOf(original.odometer?.toString().orEmpty()) }
+    var estimate by rememberSaveable(original.day) { mutableStateOf(original.estimatedKm?.toString().orEmpty()) }
+    var saving by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    val edited = GsmReportDayMileage(original.day, odometer.toIntOrNull(), estimate.toIntOrNull())
+    val invalid = (odometer.isNotEmpty() && edited.odometer == null) || (estimate.isNotEmpty() && edited.estimatedKm == null)
+    AlertDialog(
+        onDismissRequest = { if (!saving) onBack() },
+        title = { Text(title) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                GsmMileageField(odometer, { odometer = it }, "Одометр на конец дня, км", !saving)
+                GsmMileageField(estimate, { estimate = it }, "Оценочный пробег за день, км", !saving)
+                if (invalid) {
+                    Text("Введите значение до 2 147 483 647 км.", color = MaterialTheme.colorScheme.error)
+                } else if (odometer.isEmpty() && estimate.isEmpty()) {
+                    Text(if (edited == original) "Заполните хотя бы одно поле." else "После сохранения дата исчезнет из списка.")
+                }
+                if (offline) Text("Для сохранения требуется подключение к интернету.")
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                if (saving) LinearProgressIndicator(Modifier.fillMaxWidth())
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = !saving && !offline && !invalid && edited != original, onClick = {
+                if (saving) return@TextButton
+                saving = true
+                error = null
+                scope.launch {
+                    try {
+                        onSave(original, edited)
+                        onBack()
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        error = (failure as? RouteFailure)?.message ?: "Не удалось сохранить пробег. Повторите попытку."
+                    } finally {
+                        saving = false
+                    }
+                }
+            }) { Text(if (saving) "Сохраняем…" else "Сохранить") }
+        },
+        dismissButton = { TextButton(onClick = { if (!saving) onBack() }, enabled = !saving) { Text("Назад") } },
+    )
+}
+
+@Composable
+private fun GsmMileageField(
+    value: String,
+    onChange: (String) -> Unit,
+    label: String,
+    enabled: Boolean,
+    placeholder: String = "Необязательно",
+) {
     AppTextField(
         value = value,
         onValueChange = { if (it.length <= 10 && it.all { digit -> digit in '0'..'9' }) onChange(it) },
         label = label,
-        placeholder = "Необязательно",
+        placeholder = placeholder,
         enabled = enabled,
         singleLine = true,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),

@@ -1,6 +1,7 @@
 package ru.lumastack.lumawork.data.route
 
 import java.io.IOException
+import java.time.YearMonth
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -16,6 +17,7 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
@@ -42,10 +44,11 @@ interface RouteApi {
     suspend fun fetchOfficeAddresses(token: String): List<String> = emptyList()
     suspend fun suggestedOdometer(token: String, month: String): Int? = null
     suspend fun reportInputs(token: String, month: String): GsmReportInputs = GsmReportInputs()
+    suspend fun saveGsmMileageDay(
+        token: String, month: String, original: GsmReportDayMileage, edited: GsmReportDayMileage,
+    ): List<GsmReportDayMileage> = throw RouteFailure.InvalidResponse
     suspend fun sendGsmReport(
         token: String, month: String, startOdometer: Int? = null, endOdometer: Int? = null,
-        dailyMileage: List<GsmReportDayMileage> = emptyList(),
-        removedEstimatedMileageDays: List<Int> = emptyList(),
     ): GsmReportResult = throw RouteFailure.InvalidResponse
     suspend fun excludedDates(token: String): Set<String> = emptySet()
     suspend fun deleteDay(token: String, date: String) { throw RouteFailure.InvalidResponse }
@@ -55,11 +58,12 @@ interface RouteApi {
     suspend fun sendDay(token: String, record: RouteDayRecord)
 }
 
-data class GsmReportDayMileage(val day: Int, val odometer: Int?, val estimatedKm: Int?)
+@Serializable
+data class GsmReportDayMileage(val day: Int, val odometer: Int? = null, val estimatedKm: Int? = null)
 
 data class GsmReportInputs(
     val startOdometer: Int? = null,
-    val estimatedMileage: Map<Int, Int> = emptyMap(),
+    val dailyMileage: List<GsmReportDayMileage> = emptyList(),
 )
 
 @Serializable
@@ -136,53 +140,69 @@ class OkHttpRouteApi(
     }
 
     override suspend fun suggestedOdometer(token: String, month: String): Int? =
-        fetchGsmOdometerData(token, month, "/api/v2/gsm/odometer-suggestion")?.int("startOdometer")?.takeIf { it >= 0 }
+        fetchGsmOdometerData(token, month, "/api/v2/gsm/odometer-suggestion")
+            .takeIf { it.string("month") == month }?.int("startOdometer")?.takeIf { it >= 0 }
 
     override suspend fun reportInputs(token: String, month: String): GsmReportInputs {
-        val raw = fetchGsmOdometerData(token, month, "/api/v2/gsm/report/start-odometer") ?: return GsmReportInputs()
-        val days = 1..java.time.YearMonth.parse(month).lengthOfMonth()
-        val estimates = (raw["dailyMileage"] as? JsonArray)?.objects().orEmpty().mapNotNull { item ->
-            val day = item.int("day")?.takeIf { it in days } ?: return@mapNotNull null
-            val estimate = item.int("estimatedKm")?.takeIf { it >= 0 } ?: return@mapNotNull null
-            day to estimate
-        }.toMap()
-        return GsmReportInputs(raw.int("startOdometer")?.takeIf { it >= 0 }, estimates)
+        val raw = fetchGsmOdometerData(token, month, "/api/v2/gsm/report/start-odometer")
+        if (raw.string("month") != month) throw RouteFailure.InvalidResponse
+        return GsmReportInputs(raw.int("startOdometer")?.takeIf { it >= 0 }, parseDailyMileage(raw, month).orEmpty())
     }
 
-    private suspend fun fetchGsmOdometerData(token: String, month: String, path: String): JsonObject? {
-        java.time.YearMonth.parse(month)
+    private suspend fun fetchGsmOdometerData(token: String, month: String, path: String): JsonObject {
+        YearMonth.parse(month)
         return execute(requestBuilder("$path?month=$month", token).get().build()).use { response ->
-            val raw = json.parseToJsonElement(requireSuccess(response)).jsonObject
-            raw.takeIf { it.string("month") == month }
+            json.parseToJsonElement(requireSuccess(response)).jsonObject
         }
+    }
+
+    override suspend fun saveGsmMileageDay(
+        token: String, month: String, original: GsmReportDayMileage, edited: GsmReportDayMileage,
+    ): List<GsmReportDayMileage> {
+        require(original.day == edited.day && original.day in 1..YearMonth.parse(month).lengthOfMonth())
+        val odometerChanged = original.odometer != edited.odometer
+        val estimateChanged = original.estimatedKm != edited.estimatedKm
+        val body = buildJsonObject {
+            put("month", month)
+            put("day", edited.day)
+            if (odometerChanged) putNullable("odometer", edited.odometer)
+            if (estimateChanged) putNullable("estimatedKm", edited.estimatedKm)
+        }.toString().toRequestBody(JSON_MEDIA_TYPE)
+        val request = requestBuilder("/api/v2/gsm/report/daily-mileage", token).patch(body).build()
+        return execute(request, timeoutSeconds = 15).use { response ->
+            val raw = json.parseToJsonElement(requireSuccess(response)).jsonObject
+            val entries = raw.takeIf { it.string("month") == month }?.let { parseDailyMileage(it, month) }
+            val saved = entries?.firstOrNull { it.day == edited.day }
+            if (entries == null ||
+                (odometerChanged && saved?.odometer != edited.odometer) ||
+                (estimateChanged && saved?.estimatedKm != edited.estimatedKm)
+            ) {
+                throw RouteFailure.Http(response.code, "Сервер не подтвердил сохранение пробега.")
+            }
+            entries
+        }
+    }
+
+    private fun parseDailyMileage(raw: JsonObject, month: String): List<GsmReportDayMileage>? {
+        val values = raw["dailyMileage"]?.takeUnless { it == JsonNull } ?: return null
+        val days = 1..YearMonth.parse(month).lengthOfMonth()
+        val entries = json.decodeFromJsonElement<List<GsmReportDayMileage>>(values)
+        if (entries.any { it.day !in days || (it.odometer ?: 0) < 0 || (it.estimatedKm ?: 0) < 0 } ||
+            entries.distinctBy { it.day }.size != entries.size
+        ) throw RouteFailure.InvalidResponse
+        return entries.filter { it.odometer != null || it.estimatedKm != null }.sortedBy { it.day }
     }
 
     override suspend fun sendGsmReport(
         token: String, month: String, startOdometer: Int?, endOdometer: Int?,
-        dailyMileage: List<GsmReportDayMileage>,
-        removedEstimatedMileageDays: List<Int>,
     ): GsmReportResult {
-        java.time.YearMonth.parse(month)
+        YearMonth.parse(month)
         val body = buildJsonObject {
             put("month", month)
             if (startOdometer != null) put("startOdometer", startOdometer)
             if (endOdometer != null) put("endOdometer", endOdometer)
-            if (dailyMileage.isNotEmpty()) put("dailyMileage", buildJsonArray {
-                dailyMileage.forEach { entry ->
-                    add(buildJsonObject {
-                        put("day", entry.day)
-                        entry.odometer?.let { put("odometer", it) }
-                        entry.estimatedKm?.let { put("estimatedKm", it) }
-                    })
-                }
-            })
-            if (removedEstimatedMileageDays.isNotEmpty()) {
-                put("removedEstimatedMileageDays", JsonArray(removedEstimatedMileageDays.map { JsonPrimitive(it) }))
-            }
         }.toString().toRequestBody(JSON_MEDIA_TYPE)
-        val hasDailyEdits = dailyMileage.isNotEmpty() || removedEstimatedMileageDays.isNotEmpty()
-        val path = if (hasDailyEdits) "/api/v2/gsm/report/daily-mileage" else "/api/v2/gsm/report"
-        val request = requestBuilder(path, token).post(body).build()
+        val request = requestBuilder("/api/v2/gsm/report", token).post(body).build()
         return execute(request, timeoutSeconds = 60).use { response ->
             val raw = json.parseToJsonElement(requireSuccess(response)).jsonObject
             if (raw.boolean("success") != true) throw RouteFailure.Http(response.code, raw.string("message", "error").ifBlank { "Сервер не подтвердил отправку отчёта." })
