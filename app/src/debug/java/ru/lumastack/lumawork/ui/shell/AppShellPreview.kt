@@ -189,7 +189,7 @@ private val previewRouteRepository = RouteRepository(
         override suspend fun sendDay(token: String, record: RouteDayRecord) = Unit
 
         override suspend fun sendGsmReport(
-            token: String, month: String, startOdometer: Int?, endOdometer: Int?,
+            token: String, month: String, startOdometer: Int?, endOdometer: Int?, useSuggestedStart: Boolean,
         ) =
             ru.lumastack.lumawork.data.route.GsmReportResult(
                 fileName = "ГСМ $month.xlsx", sentToEmail = previewSession.user.email,
