@@ -59,7 +59,12 @@ interface RouteApi {
 }
 
 @Serializable
-data class GsmReportDayMileage(val day: Int, val odometer: Int? = null, val estimatedKm: Int? = null)
+data class GsmReportDayMileage(
+    val day: Int,
+    val odometer: Int? = null,
+    val estimatedKm: Int? = null,
+    val automaticEstimatedKm: Int? = null,
+)
 
 data class GsmReportInputs(
     val startOdometer: Int? = null,
@@ -144,14 +149,17 @@ class OkHttpRouteApi(
             .takeIf { it.string("month") == month }?.int("startOdometer")?.takeIf { it >= 0 }
 
     override suspend fun reportInputs(token: String, month: String): GsmReportInputs {
-        val raw = fetchGsmOdometerData(token, month, "/api/v2/gsm/report/start-odometer")
+        val raw = fetchGsmOdometerData(token, month, "/api/v2/gsm/report/start-odometer", includeAutomaticMileage = true)
         if (raw.string("month") != month) throw RouteFailure.InvalidResponse
         return GsmReportInputs(raw.int("startOdometer")?.takeIf { it >= 0 }, parseDailyMileage(raw, month).orEmpty())
     }
 
-    private suspend fun fetchGsmOdometerData(token: String, month: String, path: String): JsonObject {
+    private suspend fun fetchGsmOdometerData(
+        token: String, month: String, path: String, includeAutomaticMileage: Boolean = false,
+    ): JsonObject {
         YearMonth.parse(month)
-        return execute(requestBuilder("$path?month=$month", token).get().build()).use { response ->
+        val query = if (includeAutomaticMileage) "month=$month&includeAutomaticMileage=true" else "month=$month"
+        return execute(requestBuilder("$path?$query", token).get().build()).use { response ->
             json.parseToJsonElement(requireSuccess(response)).jsonObject
         }
     }
@@ -168,7 +176,7 @@ class OkHttpRouteApi(
             if (odometerChanged) putNullable("odometer", edited.odometer)
             if (estimateChanged) putNullable("estimatedKm", edited.estimatedKm)
         }.toString().toRequestBody(JSON_MEDIA_TYPE)
-        val request = requestBuilder("/api/v2/gsm/report/daily-mileage", token).patch(body).build()
+        val request = requestBuilder("/api/v2/gsm/report/daily-mileage?includeAutomaticMileage=true", token).patch(body).build()
         return execute(request, timeoutSeconds = 15).use { response ->
             val raw = json.parseToJsonElement(requireSuccess(response)).jsonObject
             val entries = raw.takeIf { it.string("month") == month }?.let { parseDailyMileage(it, month) }
@@ -187,10 +195,14 @@ class OkHttpRouteApi(
         val values = raw["dailyMileage"]?.takeUnless { it == JsonNull } ?: return null
         val days = 1..YearMonth.parse(month).lengthOfMonth()
         val entries = json.decodeFromJsonElement<List<GsmReportDayMileage>>(values)
-        if (entries.any { it.day !in days || (it.odometer ?: 0) < 0 || (it.estimatedKm ?: 0) < 0 } ||
+        if (entries.any {
+                it.day !in days || (it.odometer ?: 0) < 0 || (it.estimatedKm ?: 0) < 0 ||
+                    (it.automaticEstimatedKm ?: 0) < 0
+            } ||
             entries.distinctBy { it.day }.size != entries.size
         ) throw RouteFailure.InvalidResponse
-        return entries.filter { it.odometer != null || it.estimatedKm != null }.sortedBy { it.day }
+        return entries.filter { it.odometer != null || it.estimatedKm != null || it.automaticEstimatedKm != null }
+            .sortedBy { it.day }
     }
 
     override suspend fun sendGsmReport(
