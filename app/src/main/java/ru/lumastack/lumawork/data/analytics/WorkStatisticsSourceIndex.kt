@@ -21,6 +21,7 @@ import ru.lumastack.lumawork.domain.simpleone.*
     val sourceSyncedAt: String, val baselineAt: String = sourceSyncedAt,
     val monthlyCursor: ClosedRequestsSyncCursor? = null, val wideCursor: ClosedRequestsSyncCursor? = null,
     val rulesVersion: Int = 1, val queryRevision: Int = 2,
+    val archiveBased: Boolean = false,
 ) {
     fun apply(changes: List<ClosedRequestsSyncChange>): WorkSourceIndex {
         val rows = entries.toMutableMap()
@@ -69,11 +70,11 @@ import ru.lumastack.lumawork.domain.simpleone.*
                 val number = normalizeIdentity(r.number)
                 val id = byNumber[number].orEmpty()
                 val key = if (id.isBlank()) "number:$number" else "id:$id"
-                val row = IndexedWork(id, number, workContribution(r))
+                val row = IndexedWork(id, number, archiveContribution(r))
                 require(entries[key]?.let { it == row } != false) { "Conflicting duplicate source row" }
                 entries[key] = row
             }
-            return WorkSourceIndex(owner, sourceUserId, sessionFingerprint, entries, identities, syncedAt)
+            return WorkSourceIndex(owner, sourceUserId, sessionFingerprint, entries, identities, syncedAt, archiveBased = true)
         }
     }
 }
@@ -88,7 +89,7 @@ private fun normalizeIdentity(value: String) = value.trim().lowercase(Locale.ROO
 ) {
     fun requiresBaseline(owner: String, source: String, fingerprint: String, nowMillis: Long): Boolean {
         val i = index ?: return true
-        return dirty || i.owner != owner || i.sourceUserId != source || i.sessionFingerprint != fingerprint || i.rulesVersion != 1 || i.queryRevision != 2 ||
+        return dirty || i.owner != owner || i.sourceUserId != source || i.sessionFingerprint != fingerprint || !i.archiveBased || i.rulesVersion != 1 || i.queryRevision != 2 ||
             runCatching { nowMillis - Instant.parse(i.baselineAt).toEpochMilli() >= 24 * 60 * 60 * 1000L }.getOrDefault(true)
     }
 }

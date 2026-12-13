@@ -61,7 +61,7 @@ class LeaderboardRepository(
     }
     fun loadNext(): Job {
         val current = state.value
-        val offset = current.response?.participantsOnly()?.nextOffset
+        val offset = current.response?.nextOffset
         if (offset == null || current.isLoading || current.isPaging || current.citySelectionRequired) return scope.launch { }
         val captured = identity() ?: return scope.launch { }
         val revision = generation.get()

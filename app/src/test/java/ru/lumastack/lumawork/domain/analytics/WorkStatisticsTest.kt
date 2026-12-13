@@ -21,6 +21,11 @@ class WorkStatisticsTest {
                         additionalInformation = row["Информация"].orEmpty(), tableFields = row,
                         rankingDates = RankingDates(RankingDateContext.MoscowDisplay))
                     val c = workContribution(record)
+                    val analytics = ru.lumastack.lumawork.domain.requests.buildClosedRequestsAnalytics(
+                        ru.lumastack.lumawork.domain.requests.prepareClosedRequests(listOf(record)))
+                    assertEquals(analytics.completedCount, c.metrics.completedWithVisitCount)
+                    assertEquals(analytics.returnEquipCount, c.metrics.returnEquipmentCount)
+                    if (analytics.completedCount > 0) assertEquals(analytics.latestMonth?.id, c.monthKey)
                     val name = "${f["name"]} in $zone"
                     assertEquals(name, f["month"]!!.jsonPrimitive.contentOrNull, c.monthKey)
                     assertEquals(name, f["completed"]!!.jsonPrimitive.int, c.metrics.completedWithVisitCount)

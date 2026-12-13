@@ -36,8 +36,13 @@ class WorkStatisticsSyncCoordinator(
     internal suspend fun begin(owner: String, sourceUserId: String, fingerprint: String, allowBaseline: Boolean): WorkStatisticsPass? {
         val identity = currentIdentity()?.takeIf { it.owner == owner && it.fingerprint == fingerprint }
             ?: throw CancellationException("Statistics session changed")
+        // Monthly and wide refreshes run back to back. Read the next revision only after
+        // the preceding upload settles, without holding the mutex needed by its receipt.
+        val uploading = synchronized(this) { uploadJob }
+        if (mutableNotice.value == null) uploading?.join()
         return mutex.withLock {
-            uploadJob?.cancel(); uploadJob = null
+            checkIdentity(identity)
+            stopRetries()
             check(active == null) { "Source pass already active" }
             val previous = disk.read(owner)
             checkIdentity(identity)
@@ -72,7 +77,7 @@ class WorkStatisticsSyncCoordinator(
         disk.write(pass.identity.owner, WorkStatisticsDiskState(index, false, pass.generation,
             payload?.let { WorkStatisticsPending(pass.identity.owner, pass.identity.fingerprint, pass.generation, it) }))
         checkIdentity(pass.identity)
-        mutableNotice.value = if (publishable) "Заявки обновлены. Статистика для рейтинга будет отправлена позже" else null
+        mutableNotice.value = if (publishable && payload == null) "Заявки обновлены. Статистика для рейтинга будет отправлена позже" else null
     }
     suspend fun end(pass: WorkStatisticsPass) = withContext(NonCancellable) {
         mutex.withLock { if (active === pass) active = null }
@@ -113,7 +118,11 @@ class WorkStatisticsSyncCoordinator(
             if (active != null) return false
             val state = disk.read(identity.owner)
             checkIdentity(identity)
-            state.pending?.takeIf { !state.dirty && it.owner == identity.owner && it.fingerprint == identity.fingerprint && it.generation == state.generation && state.index?.sourceUserId == it.payload.sourceUserId }
+            state.pending?.takeIf {
+                !state.dirty && it.owner == identity.owner && it.fingerprint == identity.fingerprint &&
+                    it.generation == state.generation && state.index?.archiveBased == true &&
+                    state.index.sourceUserId == it.payload.sourceUserId
+            }
         } ?: return false
         try {
             checkIdentity(identity)
@@ -132,6 +141,8 @@ class WorkStatisticsSyncCoordinator(
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (error: Exception) {
             if (currentIdentity() != identity) return false
+            mutableNotice.value = if (error is StatisticsFailure && error.status in 400..499 && error.status != 429)
+                error.message else "Заявки обновлены. Статистика для рейтинга будет отправлена позже"
             val retry = error !is StatisticsFailure || error.status >= 500 || error.status == 429
             if (!retry) mutex.withLock {
                 val state = disk.read(identity.owner)

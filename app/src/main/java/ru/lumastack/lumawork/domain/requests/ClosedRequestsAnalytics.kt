@@ -1,5 +1,7 @@
 package ru.lumastack.lumawork.domain.requests
 
+import ru.lumastack.lumawork.domain.analytics.workDate
+import ru.lumastack.lumawork.domain.simpleone.SimpleOneRequest
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
@@ -32,6 +34,9 @@ data class AnalyticsCalendarDay(val date: LocalDate?, val count: Int = 0) {
     val dayNumber: Int? get() = date?.dayOfMonth
 }
 
+internal fun SimpleOneRequest.hasCompletedVisit() =
+    normalizedClosedRequestsText(closedClosureCode()).startsWith("решено с выездом")
+
 fun buildClosedRequestsAnalytics(items: List<ClosedRequestsItem>): ClosedRequestsAnalytics {
     var completed = 0
     var returns = 0
@@ -42,11 +47,11 @@ fun buildClosedRequestsAnalytics(items: List<ClosedRequestsItem>): ClosedRequest
             returns++
             continue
         }
-        if (!normalizedClosedRequestsText(item.request.closedClosureCode()).startsWith("решено с выездом")) continue
+        if (!item.request.hasCompletedVisit()) continue
         completed++
         val type = item.typeText.ifBlank { "Не указан" }
         typeCounts[type] = (typeCounts[type] ?: 0) + 1
-        item.day?.let { dayCounts[it] = (dayCounts[it] ?: 0) + 1 }
+        item.request.workDate()?.toLocalDate()?.let { dayCounts[it] = (dayCounts[it] ?: 0) + 1 }
     }
     val months = dayCounts.entries.groupBy { YearMonth.from(it.key) }.map { (month, days) ->
         AnalyticsMonth(month.toString(), month.format(MONTH_TITLE), month.format(SHORT_MONTH_TITLE)

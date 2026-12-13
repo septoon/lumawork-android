@@ -180,6 +180,7 @@ fun AppSegmentedControl(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
     isSegmentEnabled: (Int) -> Boolean = { true },
+    pill: Boolean = false,
     onLongClick: ((Int) -> Unit)? = null,
 ) {
     if (titles.isEmpty()) return
@@ -197,8 +198,8 @@ fun AppSegmentedControl(
     val indicatorStart by animateDpAsState(start, tween(220), label = "segment position")
     val indicatorWidth by animateDpAsState(widths[selected], tween(220), label = "segment width")
     val scroll = rememberScrollState()
-    val capsule = RoundedCornerShape(8.dp)
-    val segmentShape = RoundedCornerShape(6.dp)
+    val capsule = if (pill) RoundedCornerShape(50) else RoundedCornerShape(8.dp)
+    val segmentShape = if (pill) capsule else RoundedCornerShape(6.dp)
     val selectedFill = if (LocalAppDarkTheme.current) MaterialTheme.colorScheme.onSurface.copy(alpha = .16f)
         else MaterialTheme.colorScheme.surface.copy(alpha = .96f)
 

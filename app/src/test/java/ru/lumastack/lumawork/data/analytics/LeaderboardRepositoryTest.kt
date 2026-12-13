@@ -24,23 +24,33 @@ class LeaderboardRepositoryTest {
         override suspend fun capability(token: String): LeaderboardCapability { if (fail) error("offline"); return LeaderboardCapability(enabled, null) }
         override suspend fun leaderboard(token: String, filter: LeaderboardFilter, offset: Int) = load(filter, offset)
     }
-    @Test fun onlyUploadedUsersAreVisibleIncludingZerosAndLegacyCache() = runTest {
+    @Test fun allUsersIncludingZeroAndMissingAreRetainedAcrossCacheAndPages() = runTest {
         val zero = entry("zero").copy(rank = null, value = 0, completedWithVisitCount = 0, categoryCounts = workCategories.associateWith { 0 })
         val missing = zero.copy(userId = "missing", hasData = false, value = null, completedWithVisitCount = null, sourceSyncedAt = null, receivedAt = null, isCurrentUser = true)
         val raw = response(items = listOf(entry("positive"), zero, missing), next = 50).copy(
             currentUserInScope = true, me = missing, totalCount = 60, registeredUsersCount = 60)
         val cache = FileLeaderboardCache(Files.createTempDirectory("legacy-ranking").toFile(), Json { encodeDefaults = true })
         cache.write(identity, LeaderboardFilter(), raw, now)
-        val visible = cache.read(identity, LeaderboardFilter(), now)!!.response.participantsOnly()
-        assertEquals(listOf("positive", "zero"), visible.items.map { it.userId })
-        assertNull(visible.me)
+        assertEquals(raw, cache.read(identity, LeaderboardFilter(), now)!!.response)
+        assertThrows(IllegalArgumentException::class.java) {
+            raw.copy(items = listOf(entry("old").copy(value = 2114, completedWithVisitCount = 1035))).validate(LeaderboardFilter())
+        }
+        val api = Api()
+        val access = LeaderboardAccessRepository(api, { "owner" to "token" })
+        access.refresh()
+        val repo = LeaderboardRepository(api, cache, access, { identity }, backgroundScope, now = { now })
+        api.load = { _, offset ->
+            if (offset == 0) raw else {
+                assertEquals(50, offset)
+                raw.copy(items = listOf(missing.copy(userId = "last", isCurrentUser = false)), nextOffset = null)
+            }
+        }
+        repo.refresh().join()
+        repo.loadNext().join()
+        val visible = repo.state.value.response!!
+        assertEquals(listOf("positive", "zero", "missing", "last"), visible.items.map { it.userId })
+        assertEquals(missing, visible.me)
         assertNull(visible.nextOffset)
-        assertFalse(visible.currentUserInScope)
-        val empty = raw.copy(items = listOf(missing), usersWithDataCount = 0).participantsOnly()
-        assertTrue(empty.items.isEmpty())
-        assertNull(empty.nextOffset)
-        assertEquals(50, raw.copy(usersWithDataCount = 55).participantsOnly().nextOffset)
-        assertEquals("zero", raw.copy(me = zero.copy(isCurrentUser = true)).participantsOnly().me!!.userId)
     }
     @Test fun unknownCapabilityAndTransientFailureAndDisable() = runTest {
         val api = Api(); val access = LeaderboardAccessRepository(api, { "owner" to "token" })

@@ -15,7 +15,7 @@ class WorkStatisticsApiTest {
         val client = OkHttpClient.Builder().addInterceptor { chain ->
             captured = chain.request()
             Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
-                .body("""{"accepted":true,"serverRevision":1,"requestId":"00000000-0000-4000-8000-000000000001","sourceSyncedAt":"2026-11-07T09:00:00Z","receivedAt":"2026-11-07T09:00:01Z"}""".toResponseBody("application/json".toMediaType())).build()
+                .body("""{"accepted":true,"serverRevision":1,"requestId":"00000000-0000-4000-8000-000000000001","sourceSyncedAt":"2026-11-07T09:00:00.000Z","receivedAt":"2026-11-07T09:00:01Z"}""".toResponseBody("application/json".toMediaType())).build()
         }.build()
         val api = OkHttpWorkStatisticsApi("https://example.test", client)
         val upload = WorkStatisticsUpload(requestId = "00000000-0000-4000-8000-000000000001", expectedRevision = 0,

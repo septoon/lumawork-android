@@ -47,7 +47,7 @@ class OkHttpWorkStatisticsApi(
         if (body.toByteArray().size > 1024 * 1024) throw StatisticsFailure(413, "PAYLOAD_TOO_LARGE")
         val response: WorkStatisticsReceipt = execute(protectedClient, request("/api/v2/work-statistics/me", token)
             .newBuilder().put(body.toRequestBody("application/json".toMediaType())).build())
-        require(response.accepted && response.requestId == payload.requestId && response.sourceSyncedAt == payload.sourceSyncedAt && response.serverRevision > payload.expectedRevision)
+        require(response.accepted && response.requestId == payload.requestId && java.time.Instant.parse(response.sourceSyncedAt) == java.time.Instant.parse(payload.sourceSyncedAt) && response.serverRevision > payload.expectedRevision)
         return response
     }
     override suspend fun capability(token: String): LeaderboardCapability = execute(capabilityClient, request("/api/v2/leaderboard-access", token))

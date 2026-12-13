@@ -187,11 +187,11 @@ class SimpleOneRepositoryTest {
         assertTrue(disk.read("owner").dirty)
     }
 
-    @Test fun `ranking preflight precedes source and trusted baseline excludes merged local rows`() = runTest {
+    @Test fun `ranking preflight precedes source and totals match the merged owner archive`() = runTest {
         val events = mutableListOf<String>()
         val sessions = FakeSimpleOneSessionStore().apply { save(StoredSimpleOneSession("owner", "auth", "engineer")) }
         val cache = FakeSimpleOneSupplementalCache().apply {
-            saveClosedArchive(ownerArchive, ClosedSimpleOneArchive(listOf(request().copy(number = "LOCAL-ONLY")), 1L, true, ClosedArchiveSource.Xlsx, 2,
+            saveClosedArchive(ownerArchive, ClosedSimpleOneArchive(listOf(request().copy(number = "LOCAL-ONLY", closureCode = "Решено с выездом", requestType = "install", resolvedAt = "01.11.2026 12:30")), 1L, true, ClosedArchiveSource.Xlsx, 2,
                 syncUserId = "simple-user", wideCursor = ClosedRequestsSyncCursor("v", "id"), lastWideSyncAtEpochMillis = 1L))
         }
         val statsDisk = ru.lumastack.lumawork.data.analytics.WorkStatisticsSourceIndex(java.nio.file.Files.createTempDirectory("stats-source").toFile(), kotlinx.serialization.json.Json { encodeDefaults = true })
@@ -206,10 +206,15 @@ class SimpleOneRepositoryTest {
             { ru.lumastack.lumawork.data.analytics.StatisticsIdentity("owner", "token", simpleOneSessionFingerprint(sessions.read("owner")!!)) }, backgroundScope)
         val api = FakeSimpleOneApi(exportedXlsx = ClosedRequestsXlsxExport.create(emptyList()), beforeExport = { events += "source" })
         val repository = SimpleOneRepository(api, sessions, FakeSimpleOneCache(), cache, workStatistics = stats)
-        val archive = repository.refreshClosedArchive("owner")
+        val archive = repository.refreshClosedArchive("owner", forceAuthoritativeBaseline = true)
         assertEquals(listOf("preflight", "source"), events)
         assertEquals(1, archive.requests.size)
-        assertTrue(statsDisk.read("owner").index!!.entries.isEmpty())
+        val analytics = ru.lumastack.lumawork.domain.requests.buildClosedRequestsAnalytics(
+            ru.lumastack.lumawork.domain.requests.prepareClosedRequests(archive.requests))
+        assertEquals(1, analytics.completedCount)
+        val month = statsDisk.read("owner").index!!.aggregate().first.single()
+        assertEquals(analytics.latestMonth!!.id, month.month)
+        assertEquals(analytics.completedCount, month.metrics.completedWithVisitCount)
         assertEquals(0, api.syncCalls)
         repository.refreshClosedArchive("owner")
         assertEquals(1, api.syncCalls)
@@ -217,7 +222,7 @@ class SimpleOneRepositoryTest {
         assertEquals(2, events.count { it == "preflight" })
     }
 
-    @Test fun `recent archive update automatically publishes ranking after background baseline`() = runTest {
+    @Test fun `first successful recent update publishes the full owned archive without waiting for another export`() = runTest {
         val syncedAt = java.time.Instant.parse("2026-11-17T12:00:00Z")
         val session = StoredSimpleOneSession("owner", "auth", "engineer")
         val sessions = FakeSimpleOneSessionStore().apply { save(session) }
@@ -229,13 +234,8 @@ class SimpleOneRepositoryTest {
         val source = request().copy(sysId = "new", number = "REQ123", requestType = "install", closureCode = "Решено с выездом",
             resolvedAt = "2026-10-28 10:00:00", sysUpdatedAt = "2026-10-28 11:00:00",
             rankingDates = RankingDates(RankingDateContext.ApiUtc, resolvedAt = "2026-10-28 10:00:00"))
-        val exportStarted = CompletableDeferred<Unit>()
-        val finishExport = CompletableDeferred<Unit>()
         val upload = CompletableDeferred<WorkStatisticsUpload>()
-        val api = FakeSimpleOneApi(closed = listOf(source), beforeExport = {
-            exportStarted.complete(Unit)
-            finishExport.await()
-        })
+        val api = FakeSimpleOneApi(closed = listOf(source))
         val statsApi = object : WorkStatisticsApi {
             override suspend fun me(token: String) = WorkStatisticsMe(4, true, "simple-user", null, null, 1)
             override suspend fun upload(token: String, payload: WorkStatisticsUpload): WorkStatisticsReceipt {
@@ -251,12 +251,8 @@ class SimpleOneRepositoryTest {
 
         val archive = repository.refreshClosedArchive("owner", scope = ClosedRequestsSyncScope.Monthly, allowRankingBaseline = false)
         assertEquals(listOf("REQ123"), archive.requests.map { it.number })
-        val baselineStarted = withContext(Dispatchers.Default) { withTimeoutOrNull(5_000) { exportStarted.await() } }
-        assertNotNull("the first ranking baseline must start after a recent-only refresh", baselineStarted)
         assertEquals(1, api.syncCalls)
-        assertFalse(upload.isCompleted)
-
-        finishExport.complete(Unit)
+        assertEquals(0, api.exportCalls)
         val published = upload.await()
         assertEquals(4, published.expectedRevision)
         assertEquals(1, published.months.sumOf { it.metrics.completedWithVisitCount })

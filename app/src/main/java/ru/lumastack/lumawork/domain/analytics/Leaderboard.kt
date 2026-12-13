@@ -40,14 +40,6 @@ import kotlinx.serialization.Serializable
     val generatedAt: String, val rulesVersion: Int, val registeredUsersCount: Int, val usersWithDataCount: Int,
     val totalCount: Int, val items: List<LeaderboardEntry>, val me: LeaderboardEntry?, val nextOffset: Int?,
 ) {
-    /** Presentation projection, also applied to legacy cache responses. Keep wire counters and offsets intact. */
-    fun participantsOnly(): LeaderboardResponse {
-        val own = me?.takeIf { it.hasData }
-        return copy(items = items.filter { it.hasData }, me = own, currentUserInScope = own != null,
-            // The API sorts uploaded users (including real zeros) before users without a snapshot.
-            nextOffset = nextOffset?.takeIf { it < usersWithDataCount })
-    }
-
     fun validate(filter: LeaderboardFilter, offset: Int = 0) {
         require(period == filter.period && category == filter.category && city.key == filter.city && timezone == "Europe/Moscow" && rulesVersion == 1)
         require(periodKey == period.key(Instant.parse(serverNow)))
@@ -58,7 +50,10 @@ import kotlinx.serialization.Serializable
         require(items.map { it.userId }.distinct().size == items.size && items.size <= 100)
         require(currentUserInScope == (me != null) && (me == null || me.isCurrentUser))
         require(nextOffset == null || nextOffset > offset)
-        items.forEach { it.validate() }; me?.validate()
+        (items + listOfNotNull(me)).forEach {
+            it.validate()
+            require(category != LeaderboardCategory.all || it.value == it.completedWithVisitCount)
+        }
     }
 }
 @Serializable data class LeaderboardCapability(val enabled: Boolean, val updatedAt: String?)

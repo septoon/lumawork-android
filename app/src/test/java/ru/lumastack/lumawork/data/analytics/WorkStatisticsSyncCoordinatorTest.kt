@@ -55,6 +55,33 @@ class WorkStatisticsSyncCoordinatorTest {
         assertNull(disk.read("owner").pending)
         assertTrue(disk.read("owner").dirty)
     }
+    @Test fun nextPassWaitsForMonthlyReceiptBeforeReadingRevision() = runTest {
+        val started = CompletableDeferred<Unit>()
+        val receipt = CompletableDeferred<Unit>()
+        var revision = 0
+        val api = object : WorkStatisticsApi {
+            override suspend fun me(token: String) = WorkStatisticsMe(revision, revision > 0, "so", null, null, 1)
+            override suspend fun upload(token: String, payload: WorkStatisticsUpload): WorkStatisticsReceipt {
+                started.complete(Unit)
+                receipt.await()
+                revision++
+                return WorkStatisticsReceipt(true, revision, payload.requestId, payload.sourceSyncedAt, now)
+            }
+        }
+        val coordinator = WorkStatisticsSyncCoordinator(api, store(), { identity }, backgroundScope)
+        val first = coordinator.begin("owner", "so", "fingerprint")
+        coordinator.commit(first, index(), true)
+        coordinator.end(first)
+        coordinator.resumePending()
+        started.await()
+        val next = async { coordinator.begin("owner", "so", "fingerprint") }
+        runCurrent()
+        assertFalse(next.isCompleted)
+        receipt.complete(Unit)
+        assertEquals(1, next.await().expectedRevision)
+        coordinator.end(next.await())
+    }
+
     @Test fun interruptedPassForcesBaselineAndOldSessionCannotCommit() = runTest {
         val api = Api(); val disk = store(); var current: StatisticsIdentity? = identity
         val coordinator = WorkStatisticsSyncCoordinator(api, disk, { current }, backgroundScope, now = { java.time.Instant.parse(now) })

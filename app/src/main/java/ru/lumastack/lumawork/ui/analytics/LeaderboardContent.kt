@@ -3,14 +3,17 @@ package ru.lumastack.lumawork.ui.analytics
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.sp
+import java.text.NumberFormat
+import java.util.Locale
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -38,14 +41,18 @@ import kotlinx.coroutines.delay
 import ru.lumastack.lumawork.data.analytics.*
 import ru.lumastack.lumawork.domain.analytics.*
 import ru.lumastack.lumawork.ui.adaptive.AppWidthClass
-import ru.lumastack.lumawork.ui.shell.AppHeaderSegments
+import ru.lumastack.lumawork.ui.shell.AppHeaderActions
 import ru.lumastack.lumawork.ui.simpleone.SimpleOneUiState
 import ru.lumastack.lumawork.ui.theme.*
 import java.time.Instant
 import java.time.format.DateTimeFormatter
 
-internal fun leaderboardUsesSidePanel(widthClass: AppWidthClass, widthDp: Float, fontScale: Float): Boolean =
-    widthClass == AppWidthClass.Expanded && widthDp / fontScale.coerceAtLeast(1f) >= 900f
+internal fun leaderboardStacksRows(widthDp: Float, fontScale: Float): Boolean =
+    widthDp / fontScale.coerceAtLeast(1f) < 305f
+
+private val russian = Locale.forLanguageTag("ru-RU")
+private val syncDate = DateTimeFormatter.ofPattern("d MMM yyyy 'г.'", russian).withZone(workStatisticsZone)
+private val cacheDate = DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm", russian).withZone(workStatisticsZone)
 
 @Composable
 fun AnalyticsRoute(repository: LeaderboardRepository, publication: WorkStatisticsSyncCoordinator?, state: SimpleOneUiState,
@@ -70,33 +77,41 @@ fun AnalyticsRoute(repository: LeaderboardRepository, publication: WorkStatistic
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (true) {
                 repository.access.refresh()
+                delay(30_000)
                 val current = repository.state.value
                 if (selectedRanking && repository.access.state.value.enabled == true &&
-                    current.response?.periodKey?.let { it != current.filter.period.key() } == true) repository.refresh()
-                delay(30_000)
+                    !current.isLoading && !current.isPaging && !current.citySelectionRequired &&
+                    (current.response?.items?.size ?: 0) <= 50) repository.refresh()
             }
         }
     }
-    if (enabled) AppHeaderSegments(listOf("Статистика", "Рейтинг"), if (selectedRanking) 1 else 0,
-        onSelect = { selectedRanking = it == 1 }, actions = {
-            if (selectedRanking) Box {
-                IconButton(onClick = { cityMenu = true }) {
-                    Icon(Icons.Default.LocationOn, contentDescription = "Город: ${ranking.cities.firstOrNull { it.key == ranking.filter.city }?.title ?: ranking.filter.city}")
-                }
-                DropdownMenu(expanded = cityMenu, onDismissRequest = { cityMenu = false }, modifier = Modifier.heightIn(max = 420.dp)) {
-                    ranking.cities.forEach { city ->
-                        DropdownMenuItem(text = { Text(city.title) }, onClick = {
-                            cityMenu = false; repository.select(ranking.filter.copy(city = city.key))
-                        }, trailingIcon = { if (ranking.filter.city == city.key) Icon(Icons.Default.Check, "Выбрано") })
-                    }
+    if (enabled) AppHeaderActions(title = {
+        AppSegmentedControl(listOf("Статистика", "Рейтинг"), if (selectedRanking) 1 else 0,
+            onSelect = { selectedRanking = it == 1 }, pill = true)
+    }, actions = {
+        if (selectedRanking) Box {
+            val title = ranking.cities.firstOrNull { it.key == ranking.filter.city }?.title ?: ranking.filter.city
+            OutlinedButton(onClick = { cityMenu = true }, modifier = Modifier.widthIn(max = 86.dp)
+                .semantics { contentDescription = "Город: $title" },
+                contentPadding = PaddingValues(horizontal = 9.dp), border = BorderStroke(1.dp, AppSurfaces.border)) {
+                Icon(Icons.Default.LocationOn, null, Modifier.size(17.dp))
+                Text(title, Modifier.padding(start = 3.dp), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.bodySmall)
+            }
+            DropdownMenu(expanded = cityMenu, onDismissRequest = { cityMenu = false }, modifier = Modifier.heightIn(max = 420.dp)) {
+                ranking.cities.forEach { city ->
+                    DropdownMenuItem(text = { Text(city.title) }, onClick = {
+                        cityMenu = false; repository.select(ranking.filter.copy(city = city.key))
+                    }, trailingIcon = { if (ranking.filter.city == city.key) Icon(Icons.Default.Check, "Выбрано") })
                 }
             }
-        })
+        }
+    })
     Box(Modifier.fillMaxSize()) {
         if (enabled && selectedRanking) {
             if (!state.isAuthorized) Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
                 Text("Для рейтинга войдите в SimpleOne в разделе «Заявки».", textAlign = TextAlign.Center)
-            } else LeaderboardContent(ranking, widthClass, listState,
+            } else LeaderboardContent(ranking, listState,
                 onFilter = { repository.select(it) }, onRefresh = { repository.refresh() }, onNext = { repository.loadNext() }, onCity = { cityMenu = true })
         } else savedState.SaveableStateProvider("statistics") { AnalyticsScreen(state, widthClass, onRefresh) }
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
@@ -104,42 +119,27 @@ fun AnalyticsRoute(repository: LeaderboardRepository, publication: WorkStatistic
 }
 
 @Composable
-internal fun LeaderboardContent(state: LeaderboardState, widthClass: AppWidthClass, listState: LazyListState = rememberLazyListState(),
+internal fun LeaderboardContent(state: LeaderboardState, listState: LazyListState = rememberLazyListState(),
     onFilter: (LeaderboardFilter) -> Unit, onRefresh: () -> Unit, onNext: () -> Unit, onCity: () -> Unit) {
     val fontScale = LocalDensity.current.fontScale
     AppRefreshContainer(Modifier.fillMaxSize().background(appScreenBackground()),
         isRefreshing = state.isLoading && state.response != null, onRefresh = onRefresh) {
-        BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-            val sidePanel = leaderboardUsesSidePanel(widthClass, maxWidth.value, fontScale)
-            Column(Modifier.widthIn(max = 1200.dp).fillMaxSize().padding(horizontal = AppContentHorizontalPadding)) {
-                RankingFilters(state.filter, onFilter)
-                if (sidePanel) Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-                    Column(Modifier.width(280.dp).verticalScroll(rememberScrollState()).padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                        OwnPosition(state, skeleton = state.isLoading && state.response == null)
-                    }
-                    RankingList(state, listState, false, onRefresh, onNext, onCity, Modifier.weight(1f))
-                } else Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
-                    RankingList(state, listState, true, onRefresh, onNext, onCity, Modifier.widthIn(max = 760.dp).fillMaxSize())
-                }
-                RankingFreshness(state)
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+            BoxWithConstraints(Modifier.widthIn(max = 832.dp).fillMaxSize().padding(horizontal = 16.dp)) {
+                RankingList(state, listState, leaderboardStacksRows(maxWidth.value, fontScale),
+                    onFilter, onRefresh, onNext, onCity)
             }
         }
     }
 }
 
 @Composable
-private fun RankingFilters(filter: LeaderboardFilter, onFilter: (LeaderboardFilter) -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.weight(1f)) { RankingMenu(LeaderboardCategory.entries.map { it.title }, LeaderboardCategory.entries.indexOf(filter.category), "Тип оборудования") { onFilter(filter.copy(category = LeaderboardCategory.entries[it])) } }
-        Box(Modifier.weight(1.35f), contentAlignment = Alignment.CenterEnd) { RankingMenu(LeaderboardPeriod.entries.map { it.title }, LeaderboardPeriod.entries.indexOf(filter.period), "Период") { onFilter(filter.copy(period = LeaderboardPeriod.entries[it])) } }
-    }
-}
-@Composable
 private fun RankingMenu(titles: List<String>, selected: Int, label: String, onSelect: (Int) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
     Box {
-        TextButton(onClick = { expanded = true }, modifier = Modifier.semantics { contentDescription = "$label: ${titles[selected]}" }) {
-            Text(titles[selected], style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f, fill = false))
+        TextButton(onClick = { expanded = true }, contentPadding = PaddingValues(0.dp),
+            modifier = Modifier.semantics { contentDescription = "$label: ${titles[selected]}" }) {
+            Text(titles[selected], fontSize = 15.sp, modifier = Modifier.weight(1f, fill = false))
             Icon(Icons.Default.KeyboardArrowDown, contentDescription = null, modifier = Modifier.padding(start = 4.dp).size(18.dp))
         }
         DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
@@ -150,12 +150,41 @@ private fun RankingMenu(titles: List<String>, selected: Int, label: String, onSe
         }
     }
 }
+
 @Composable
-private fun RankingList(state: LeaderboardState, scroll: LazyListState, includeOwn: Boolean, onRefresh: () -> Unit, onNext: () -> Unit, onCity: () -> Unit, modifier: Modifier) {
-    val response = state.response?.participantsOnly()
-    LazyColumn(modifier, state = scroll, contentPadding = PaddingValues(top = 12.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (includeOwn) {
-            if (response?.me != null || state.isLoading && response == null) item("me") { OwnPosition(state, state.isLoading && response == null) }
+private fun RankingList(state: LeaderboardState, scroll: LazyListState, stacked: Boolean,
+    onFilter: (LeaderboardFilter) -> Unit, onRefresh: () -> Unit, onNext: () -> Unit, onCity: () -> Unit) {
+    val response = state.response
+    val filter = state.filter
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    LaunchedEffect(filter) { scroll.scrollToItem(0) }
+    LazyColumn(Modifier.fillMaxSize(), state = scroll, contentPadding = PaddingValues(top = 12.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        item("filters") {
+            val category: @Composable () -> Unit = {
+                RankingMenu(LeaderboardCategory.entries.map { it.title }, filter.category.ordinal, "Тип оборудования") {
+                    onFilter(filter.copy(category = LeaderboardCategory.entries[it]))
+                }
+            }
+            val period: @Composable () -> Unit = {
+                RankingMenu(LeaderboardPeriod.entries.map { it.title }, filter.period.ordinal, "Период") {
+                    onFilter(filter.copy(period = LeaderboardPeriod.entries[it]))
+                }
+            }
+            if (stacked) Column { category(); period() }
+            else Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(Modifier.weight(1f)) { category() }
+                Box(Modifier.weight(1.35f), contentAlignment = Alignment.CenterEnd) { period() }
+            }
+        }
+        item("title") {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Рейтинг пользователей", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                if (state.isSaved && state.savedAt != null) {
+                    Text("Сохранённые данные · ${cacheDate.format(Instant.parse(state.savedAt))}",
+                        style = MaterialTheme.typography.bodySmall, color = muted)
+                }
+            }
         }
         if (state.error != null) item("error") {
             Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -163,80 +192,102 @@ private fun RankingList(state: LeaderboardState, scroll: LazyListState, includeO
                 TextButton(onClick = if (state.citySelectionRequired) onCity else onRefresh) { Text(if (state.citySelectionRequired) "Выбрать город" else "Повторить") }
             }
         }
-        item("columns") { Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("Место", Modifier.width(48.dp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text("Инженер", Modifier.weight(1f), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text("Заявок", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        } }
-        if (state.isLoading && response == null) items(7, key = { "skeleton:$it" }) { RankingSkeleton() }
-        else if (response != null && response.items.isEmpty()) item("empty") {
-            Text("Пока нет пользователей с выгрузкой SO", Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        } else items(response?.items.orEmpty(), key = { "user:${it.userId}" }) { entry -> RankingRow(entry) }
-        if (state.isPaging) item("paging") { Box(Modifier.fillMaxWidth().padding(12.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp) } }
-        else if (response?.nextOffset != null && !state.citySelectionRequired) item("more") { Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { TextButton(onClick = onNext) { Text("Загрузить ещё") } } }
-    }
-}
-@Composable
-private fun OwnPosition(state: LeaderboardState, skeleton: Boolean) {
-    if (skeleton) { RankingSkeleton(own = true); return }
-    val me = state.response?.participantsOnly()?.me ?: return
-    AppCard(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("Моя позиция", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-            RankingRow(me, own = true)
+        if (state.isLoading && response == null) {
+            item("own-placeholder") { RankingSkeleton(own = true) }
+            items(8, key = { "skeleton:$it" }) { RankingSkeleton() }
+        } else if (response != null) {
+            response.me?.let { me ->
+                item("me") {
+                    Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.primary.copy(alpha = .07f),
+                        RoundedCornerShape(14.dp)).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Моя позиция", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = muted)
+                        RankingRow(me, stacked)
+                    }
+                }
+            }
+            if (!stacked) item("columns") {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Место", Modifier.width(48.dp), textAlign = TextAlign.Center, color = muted, style = MaterialTheme.typography.labelMedium)
+                    Text("Инженер", Modifier.weight(1f), color = muted, style = MaterialTheme.typography.labelMedium)
+                    Text("Заявок", Modifier.widthIn(min = 64.dp), textAlign = TextAlign.End, color = muted, style = MaterialTheme.typography.labelMedium)
+                }
+            }
+            if (response.items.isEmpty()) item("empty") {
+                Text("Нет пользователей по выбранным фильтрам.", style = MaterialTheme.typography.bodyMedium, color = muted)
+            }
+            items(response.items, key = { "user:${it.userId}" }) { entry ->
+                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    RankingRow(entry, stacked)
+                    HorizontalDivider(color = AppSurfaces.border)
+                }
+            }
+            if (response.nextOffset != null && !state.citySelectionRequired) item("more") {
+                TextButton(onClick = onNext, enabled = !state.isPaging, modifier = Modifier.fillMaxWidth()) {
+                    if (state.isPaging) CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                    else Text("Показать ещё")
+                }
+            }
         }
     }
 }
-@Composable
-private fun RankingFreshness(state: LeaderboardState) {
-    val response = state.response?.participantsOnly() ?: return
-    Column(Modifier.fillMaxWidth().padding(start = 4.dp, top = 8.dp, end = 4.dp, bottom = 12.dp),
-        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text("Участников рейтинга: ${response.usersWithDataCount}", textAlign = TextAlign.Center,
-            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        response.me?.sourceSyncedAt?.let { Text("Ваши заявки обновлены: ${rankingTime(it)}", textAlign = TextAlign.Center,
-            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-        if (state.isSaved) Text("Сохранённые данные · ${rankingTime(state.savedAt)}", textAlign = TextAlign.Center,
-            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-}
-private fun rankingTime(value: String?): String = runCatching { DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm").format(Instant.parse(value).atZone(workStatisticsZone)) }.getOrDefault("—")
 
 @Composable
-private fun RankingRow(entry: LeaderboardEntry, own: Boolean = false) {
-    val value = if (entry.hasData) entry.value.toString() else "Нет данных"
-    val position = entry.rank?.let { "$it место" } ?: "Без места"
-    val highlight = entry.isCurrentUser && !own
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
-        .background(if (highlight) MaterialTheme.colorScheme.primaryContainer.copy(alpha = .35f) else if (own) Color.Transparent else AppSurfaces.card)
-        .semantics(mergeDescendants = true) { contentDescription = "${entry.displayName}, $position, ${if (entry.hasData) "$value заявок" else value}" }
-        .padding(if (own) 0.dp else 12.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+private fun RankingRow(entry: LeaderboardEntry, stacked: Boolean) {
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val value = remember(entry.value) { entry.value?.let { NumberFormat.getIntegerInstance(russian).format(it) } ?: "Нет данных" }
+    val engineer: @Composable () -> Unit = {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(entry.displayName, fontSize = 15.sp, lineHeight = 20.sp,
+                fontWeight = if (entry.isCurrentUser) FontWeight.SemiBold else FontWeight.Medium)
+            entry.sourceSyncedAt?.let {
+                Text("SO · ${syncDate.format(Instant.parse(it))}", fontSize = 11.sp, lineHeight = 14.sp, color = muted)
+            }
+        }
+    }
+    val score: @Composable () -> Unit = {
+        Text(value, Modifier.widthIn(min = 64.dp).semantics { contentDescription = if (entry.hasData) "Заявок: $value" else value },
+            textAlign = TextAlign.End, fontSize = if (entry.hasData) 15.sp else 12.sp,
+            color = if (entry.hasData) MaterialTheme.colorScheme.onSurface else muted,
+            fontWeight = if (entry.hasData) FontWeight.SemiBold else FontWeight.Normal)
+    }
+    val modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).semantics(mergeDescendants = true) {}
+    if (stacked) Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+            RankingPlace(entry.rank)
+            score()
+        }
+        engineer()
+    } else Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         RankingPlace(entry.rank)
-        Text(entry.displayName, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-        Text(value, style = if (entry.hasData) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodySmall,
-            textAlign = TextAlign.End, fontWeight = if (entry.hasData) FontWeight.SemiBold else FontWeight.Normal)
+        Box(Modifier.weight(1f)) { engineer() }
+        score()
     }
 }
+
 @Composable
 private fun RankingPlace(rank: Int?) {
-    Box(Modifier.width(48.dp).heightIn(min = 44.dp).clearAndSetSemantics { }, contentAlignment = Alignment.Center) {
+    Box(Modifier.width(48.dp).clearAndSetSemantics { contentDescription = rank?.let { "$it место" } ?: "Без места" },
+        contentAlignment = Alignment.Center) {
         if (rank in 1..3) {
-            val color = when (rank) { 1 -> Color(0xFFB78A25); 2 -> Color(0xFF8A969F); else -> Color(0xFFB47446) }
-            Canvas(Modifier.size(32.dp, 42.dp)) {
-                val ribbon = Path().apply {
-                    moveTo(size.width * .24f, size.height * .48f); lineTo(size.width * .16f, size.height)
-                    lineTo(size.width * .48f, size.height * .82f); lineTo(size.width * .8f, size.height)
-                    lineTo(size.width * .72f, size.height * .48f); close()
+            val color = when (rank) { 1 -> Color(0xFFE8B02E); 2 -> Color(0xFFA8B3C2); else -> Color(0xFFBA6E3B) }
+            Canvas(Modifier.size(32.dp, 36.dp)) {
+                val scale = size.width / 32f
+                fun polygon(vararg points: Int): Path = Path().apply {
+                    moveTo(points[0] * scale, points[1] * scale)
+                    for (i in 2 until points.size step 2) lineTo(points[i] * scale, points[i + 1] * scale)
+                    close()
                 }
-                drawPath(ribbon, color.copy(alpha = .65f))
-                drawCircle(color, radius = size.width * .46f, center = Offset(size.width / 2, size.width / 2))
+                drawPath(polygon(8,1, 24,1, 20,9, 12,9), color)
+                drawPath(polygon(6,2, 13,15, 7,18, 1,9), color)
+                drawPath(polygon(26,2, 31,9, 25,18, 19,15), color)
+                val disc = Path().apply { addOval(androidx.compose.ui.geometry.Rect(Offset(16*scale, 26*scale), 10*scale)) }
+                val star = polygon(16,19, 18,24, 23,24, 19,27, 20,32, 16,29, 12,32, 13,27, 9,24, 14,24)
+                drawPath(Path.combine(androidx.compose.ui.graphics.PathOperation.Difference, disc, star), color)
             }
-            Text(rank.toString(), Modifier.offset(y = (-5).dp), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = Color.White)
-        } else Text(rank?.toString() ?: "—", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else Text(rank?.toString() ?: "—", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
+
 @Composable
 private fun RankingSkeleton(own: Boolean = false) {
     val transition = rememberInfiniteTransition(label = "leaderboard-loading")

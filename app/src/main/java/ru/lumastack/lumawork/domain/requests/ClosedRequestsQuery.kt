@@ -33,7 +33,7 @@ data class ClosedRequestsItem(
 }
 
 private val CLOSED_DIACRITICS = Regex("\\p{M}+")
-private val CLOSED_WHITESPACE = Regex("\\s+")
+private val CLOSED_WHITESPACE = Regex("[\\s\\p{Z}]+")
 
 fun normalizedClosedRequestsText(value: String): String = Normalizer.normalize(
     value.trim().lowercase(Locale.ROOT), Normalizer.Form.NFD,

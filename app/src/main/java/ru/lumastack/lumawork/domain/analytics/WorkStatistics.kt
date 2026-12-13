@@ -6,6 +6,11 @@ import java.util.Locale
 import kotlin.math.roundToLong
 import kotlinx.serialization.Serializable
 import ru.lumastack.lumawork.domain.profile.*
+import ru.lumastack.lumawork.domain.requests.closedRequestType
+import ru.lumastack.lumawork.domain.requests.closedEffectiveTime
+import ru.lumastack.lumawork.domain.requests.closedCompletionTime
+import ru.lumastack.lumawork.domain.requests.parseClosedRequestsDate
+import ru.lumastack.lumawork.domain.requests.hasCompletedVisit
 import ru.lumastack.lumawork.domain.requests.isClosedReturnEquipment
 import ru.lumastack.lumawork.domain.simpleone.SimpleOneRequest
 
@@ -66,29 +71,36 @@ val workOperations = ProfileWorkOperation.entries.map { it.rawValue }
     val sourceSyncedAt: String, val receivedAt: String)
 
 fun workContribution(record: SimpleOneRequest): WorkContribution {
-    val dates = requireNotNull(record.rankingDates) { "Untrusted legacy date provenance" }
-    require(dates.complete) { "Incomplete source fields" }
+    require(record.rankingDates?.complete == true) { "Incomplete source fields" }
+    return archiveContribution(record)
+}
+
+internal fun archiveContribution(record: SimpleOneRequest): WorkContribution {
     val fields = record.workInfoFields()
-    val returned = isClosedReturnEquipment(record.requestType.ifBlank { fields.firstWorkInfoValue("Тип заявки") })
-    val closure = record.closureCode.ifBlank { fields.firstWorkInfoValue("Код закрытия") }
-        .trim().lowercase(Locale.ROOT).replace('ё', 'е').replace(Regex("[\\s\\p{Z}]+"), " ")
-    val completed = !returned && closure.startsWith("решено с выездом")
+    val returned = isClosedReturnEquipment(record.closedRequestType())
+    val completed = !returned && record.hasCompletedVisit()
     val classification = if (completed) classifyCompletedWork(record, fields) else null
     val category = classification?.first?.name?.lowercase(Locale.ROOT)
     val operation = classification?.second?.rawValue
     val metrics = WorkMetrics(closedCount = 1, completedWithVisitCount = if (completed) 1 else 0,
         returnEquipmentCount = if (returned) 1 else 0, unclassifiedCompletedCount = if (completed && classification == null) 1 else 0,
         byCategory = workCategories.associateWith { c -> workOperations.associateWith { o -> if (c == category && o == operation) 1 else 0 } })
+    return WorkContribution(record.workDate(fields)?.let { YearMonth.from(it).toString() }, metrics)
+}
+
+// Both the calendar and the uploaded month use the same SO timestamp, including UTC month boundaries.
+internal fun SimpleOneRequest.workDate(fields: List<Pair<String, String>> = workInfoFields()): LocalDateTime? {
+    val dates = rankingDates ?: return parseClosedRequestsDate(closedEffectiveTime())
     fun parse(raw: String) = parseRankingDate(raw, dates.context)
     fun group(structured: String, labels: List<String>): LocalDateTime? = parse(structured) ?: labels.firstNotNullOfOrNull { label ->
         // The shared fixture adapter also carries raw UTC alongside a display column.
         val raw = fields.firstWorkInfoValue("__workStatisticsUTC:$label")
         if (raw.isNotBlank()) parseRankingDate(raw, RankingDateContext.ApiUtc) else parse(fields.firstWorkInfoValue(label))
     }
-    val date = group(dates.completedAt, listOf("Выполнена", "Время Выполнена", "Время \"Выполнена\"", "Время выполнения"))
+    return group(dates.completedAt, listOf("Выполнена", "Время Выполнена", "Время \"Выполнена\"", "Время выполнения"))
         ?: group(dates.resolvedAt, listOf("Время решения"))
         ?: group(dates.closedAt, listOf("закрытие в МК", "closedInMulticardAt", "closedAt", "Дата закрытия в МК", "Дата закрытия МК", "Дата закрытия"))
-    return WorkContribution(date?.let { YearMonth.from(it).toString() }, metrics)
+        ?: parseClosedRequestsDate(closedCompletionTime())
 }
 
 fun parseRankingDate(raw: String, context: RankingDateContext): LocalDateTime? {

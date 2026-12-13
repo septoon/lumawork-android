@@ -258,9 +258,11 @@ class SimpleOneRepository(
             }
             val hasCompletedBaseline = hasScopeCursor || previous?.lastWideSyncAtEpochMillis != null
             val canUseDelta = !forceAuthoritativeBaseline && previous?.isReady == true && hasCompletedBaseline
+            // A complete, owned archive can seed the first publication after a successful delta.
+            val canSeedFromArchive = canUseDelta && previous.lastWideSyncAtEpochMillis != null && !previous.hasPendingSync
             statisticsPass = workStatistics?.begin(ownerUserId, currentUser.sysId, fingerprint,
-                allowBaseline = allowRankingBaseline || !canUseDelta)
-            if (canUseDelta && statisticsPass?.forceBaseline != true) {
+                allowBaseline = allowRankingBaseline || !canUseDelta || canSeedFromArchive)
+            if (canUseDelta && (canSeedFromArchive || statisticsPass?.forceBaseline != true)) {
                 // Older/imported archives can have rows and a monthly cursor without a wide baseline.
                 // A completed full baseline remains valid when optional heads were unavailable or empty:
                 // retain its null cursor and scan safely rather than repeatedly regenerating XLSX.
@@ -304,11 +306,6 @@ class SimpleOneRepository(
             onProgress("Проверяю поля архива: ${listed.size} заявок…")
             android.util.Log.i("SimpleOneSync", "baseline received=${listed.size} source=$source")
             val completed = completeClosedArchive(ownerUserId, session, currentUser.sysId, listed, onProgress)
-            val sourceIndex = statisticsPass?.let { pass -> withContext(Dispatchers.Default) {
-                ru.lumastack.lumawork.data.analytics.WorkSourceIndex.baseline(ownerUserId, currentUser.sysId,
-                    pass.identity.fingerprint, completed, java.time.Instant.ofEpochMilli(nowEpochMillis()).toString())
-                    .copy(monthlyCursor = heads[0], wideCursor = heads[1])
-            } }
             val records = withContext(Dispatchers.Default) {
                 val existing = previous?.requests.orEmpty()
                 val merged = existing.associateBy { it.number }.toMutableMap()
@@ -322,6 +319,12 @@ class SimpleOneRepository(
                 }
                 merged.values.toList()
             }
+            // Use the same owner-scoped, merged archive as the Analytics screen.
+            val sourceIndex = statisticsPass?.let { pass -> withContext(Dispatchers.Default) {
+                ru.lumastack.lumawork.data.analytics.WorkSourceIndex.baseline(ownerUserId, currentUser.sysId,
+                    pass.identity.fingerprint, records, java.time.Instant.ofEpochMilli(nowEpochMillis()).toString())
+                    .copy(monthlyCursor = heads[0], wideCursor = heads[1])
+            } }
             val archive = ClosedSimpleOneArchive(records, nowEpochMillis(), true, source, 2,
                 syncUpdatedAt = heads[1]?.updatedAt, syncUserId = currentUser.sysId,
                 monthlyCursor = heads[0], wideCursor = heads[1], syncRevision = 1,
@@ -386,12 +389,6 @@ class SimpleOneRepository(
             val total = progress.totalCount?.let { " из $it" }.orEmpty()
             onProgress("Проверено заявок: ${progress.scannedCount}$total")
         }
-        val sourceIndex = statisticsPass?.let { pass -> withContext(Dispatchers.Default) {
-            requireNotNull(pass.previous).apply(batch.changes).copy(
-                sourceSyncedAt = java.time.Instant.ofEpochMilli(nowEpochMillis()).toString(),
-                monthlyCursor = if (scope == ClosedRequestsSyncScope.Monthly) batch.cursor ?: pass.previous.monthlyCursor else pass.previous.monthlyCursor,
-                wideCursor = if (scope == ClosedRequestsSyncScope.All) batch.cursor ?: pass.previous.wideCursor else pass.previous.wideCursor)
-        } }
         val archive = mergeClosedChanges(checkpoint, batch.changes).copy(
             updatedAtEpochMillis = nowEpochMillis(), syncUserId = userId, hasPendingSync = false,
             monthlyCursor = if (scope == ClosedRequestsSyncScope.Monthly) batch.cursor ?: previous.monthlyCursor else previous.monthlyCursor,
@@ -399,9 +396,23 @@ class SimpleOneRepository(
             syncUpdatedAt = if (scope == ClosedRequestsSyncScope.All) batch.cursor?.updatedAt ?: previous.syncUpdatedAt else previous.syncUpdatedAt,
             lastWideSyncAtEpochMillis = if (scope == ClosedRequestsSyncScope.All) nowEpochMillis() else previous.lastWideSyncAtEpochMillis)
 
+        val sourceIndex = statisticsPass?.let { pass -> withContext(Dispatchers.Default) {
+            val timestamp = java.time.Instant.ofEpochMilli(nowEpochMillis()).toString()
+            val previousIndex = pass.previous?.takeUnless { pass.forceBaseline }
+            // A null delta is historical metadata. Only apply replacements actually merged into Analytics.
+            val updated = previousIndex?.let { index ->
+                val byNumber = if (batch.changes.isEmpty()) emptyMap() else archive.requests.associateBy { it.number }
+                index.apply(batch.changes.filter { it.request != null }.map { it.copy(request = byNumber.getValue(it.number)) })
+            }
+            val index = updated?.takeIf { it.entries.size == archive.requests.size }
+                ?: ru.lumastack.lumawork.data.analytics.WorkSourceIndex.baseline(owner, userId,
+                    pass.identity.fingerprint, archive.requests, timestamp)
+            index.copy(sourceSyncedAt = timestamp, monthlyCursor = archive.monthlyCursor, wideCursor = archive.wideCursor)
+        } }
         supplementalCache.saveClosedArchive(archiveOwner, archive) { commit -> withCurrentSession(owner, session, commit) }
         if (statisticsPass != null && sourceIndex != null) withCurrentSession(owner, session) {
-            workStatistics!!.commit(statisticsPass, sourceIndex, scope == ClosedRequestsSyncScope.All)
+            workStatistics!!.commit(statisticsPass, sourceIndex, scope == ClosedRequestsSyncScope.All ||
+                archive.lastWideSyncAtEpochMillis != null && !previous.hasPendingSync)
         }
         android.util.Log.i("SimpleOneSync", "sync scope=$scope changes=${batch.changes.size} saved=${archive.requests.size}")
         return withCurrentSession(owner, session) { archive }
