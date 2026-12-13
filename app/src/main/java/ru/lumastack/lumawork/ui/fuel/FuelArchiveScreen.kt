@@ -22,7 +22,7 @@ import ru.lumastack.lumawork.ui.theme.AppPanel
 @Composable
 internal fun FuelArchiveScreen(state: FuelUiState, receipts: List<FuelReceipt>, receiptsLoading: Boolean, onOpenReceipts: (String) -> Unit, onDismiss: () -> Unit, onEdit: (FuelRecord) -> Unit, onDelete: (FuelRecord) -> Unit) {
     val records = remember(state.snapshot.records) { state.snapshot.records.filter(FuelArchivePolicy::isArchived).sortedWith(compareByDescending(FuelRecord::date).thenByDescending(FuelRecord::stableId)) }
-    val summary = remember(records) { FuelSummaryCalculator.build(records) }
+    val summary = remember(records, state.snapshot.effectiveFuelRates) { FuelSummaryCalculator.build(records, state.snapshot.effectiveFuelRates) }
     val groups = remember(records) { records.groupBy(FuelRecord::resolvedMonthKey).toSortedMap(reverseOrder()) }
     Scaffold(modifier = Modifier.background(appScreenBackground()), containerColor = androidx.compose.ui.graphics.Color.Transparent, topBar = { TopAppBar(colors = appTopBarColors(), title = { Text("Архив топлива") }, navigationIcon = {
         IconButton(onClick = onDismiss, enabled = !state.isSaving) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") }

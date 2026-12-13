@@ -11,8 +11,8 @@ object FuelArchivePolicy {
         !ownerEmail.isNullOrBlank() && userEmail.trim().equals(ownerEmail.trim(), ignoreCase = true)
 }
 
-class FuelProjection(records: List<FuelRecord> = emptyList()) {
-    val summary: FuelSummary = FuelSummaryCalculator.build(records)
+class FuelProjection(records: List<FuelRecord> = emptyList(), effectiveFuelRates: Map<String, Double> = emptyMap()) {
+    val summary: FuelSummary = FuelSummaryCalculator.build(records, effectiveFuelRates)
     val years: List<String> = FuelSummaryCalculator.years(summary)
     val allRecords: List<FuelRecord> = records.sortedByDescending(FuelRecord::date)
     fun months(selectedYear: String?): List<FuelSummaryMonth> = FuelSummaryCalculator.months(summary, selectedYear)
@@ -29,8 +29,12 @@ data class FuelMonthlyPricePoint(val month: FuelSummaryMonth) {
 }
 
 /** Analytics intentionally includes the archive; price points require both positive cost and liters. */
-class FuelAnalytics(records: List<FuelRecord>, selectedYear: String? = null) {
-    val projection = FuelProjection(records)
+class FuelAnalytics(
+    records: List<FuelRecord>,
+    selectedYear: String? = null,
+    effectiveFuelRates: Map<String, Double> = emptyMap(),
+) {
+    val projection = FuelProjection(records, effectiveFuelRates)
     val months = projection.months(selectedYear)
     val recordCount = records.size
     val archiveCount = records.count(FuelArchivePolicy::isArchived)
@@ -47,7 +51,8 @@ class FuelAnalytics(records: List<FuelRecord>, selectedYear: String? = null) {
     val paid = months.sumOf(FuelSummaryMonth::paidCompensation)
     val deducted = months.sumOf(FuelSummaryMonth::effectiveDebtDeductionAmount)
     val remaining = compensation - paid - deducted
-    val averageNorm = months.sumOf(FuelSummaryMonth::approvedRate) / maxOf(months.size, 1)
+    private val ratedMonths = months.filter { it.hasFuelNorm && it.approvedRate > 0 }
+    val averageNorm = ratedMonths.sumOf(FuelSummaryMonth::approvedRate) / maxOf(ratedMonths.size, 1)
     val maximumConsumptionScale = maxOf(months.maxOfOrNull { month ->
         maxOf(if (month.totalMileage > 0) month.totalLiters / month.totalMileage * 100 else 0.0, month.approvedRate)
     }?.times(1.12) ?: 0.0, 1.0)

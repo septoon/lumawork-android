@@ -17,6 +17,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Semaphore
@@ -40,7 +41,7 @@ internal val LocalClientPersonalCommentsRepository = staticCompositionLocalOf<Cl
 @Composable
 fun RequestsRoute(session: AppSession, repository: SimpleOneRepository, state: SimpleOneUiState,
     widthClass: AppWidthClass, actions: RequestsActions) {
-    key(session.user.id, session.token) { RequestsRouteContent(session, repository, state, widthClass, actions) }
+    key(session.user.id, session.token, state.sessionRevision) { RequestsRouteContent(session, repository, state, widthClass, actions) }
 }
 
 @Composable
@@ -107,8 +108,12 @@ private fun RequestsToolbar(state: SimpleOneUiState, actions: RequestsActions, c
     var confirmPeriod by remember { mutableStateOf(false) }
     val refreshingComments by comments.repository.isRefreshing.collectAsState()
     val archiveBusy = state.isClosedLoading || state.isRestoringClosedArchive || fileBusy
+    var importRevision by remember { mutableStateOf<Long?>(null) }
+    var exportRevision by remember { mutableStateOf<Long?>(null) }
     val import = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
+        val revision = importRevision
+        importRevision = null
+        if (uri != null && revision == state.sessionRevision && state.isAuthorized) {
             fileBusy = true
             scope.launch {
                 try {
@@ -125,7 +130,7 @@ private fun RequestsToolbar(state: SimpleOneUiState, actions: RequestsActions, c
                             output.toByteArray()
                         } ?: error("Не удалось открыть файл.")
                     }
-                    actions.onImportArchive(bytes)
+                    actions.onImportArchive(revision, bytes)
                 } catch (error: CancellationException) { throw error }
                 catch (error: Exception) { message = error.message ?: "Не удалось загрузить XLSX." }
                 finally { fileBusy = false }
@@ -133,13 +138,21 @@ private fun RequestsToolbar(state: SimpleOneUiState, actions: RequestsActions, c
         }
     }
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")) { uri ->
-        if (uri != null) {
+        val revision = exportRevision
+        exportRevision = null
+        if (uri != null && revision == state.sessionRevision && state.isAuthorized) {
             fileBusy = true
             scope.launch {
                 try {
-                    val bytes = actions.onExportArchive()
-                    withContext(Dispatchers.IO) {
-                        context.contentResolver.openOutputStream(uri, "wt")?.use { it.write(bytes) } ?: error("Не удалось сохранить файл.")
+                    actions.onExportArchive(revision) { bytes ->
+                        withContext(Dispatchers.IO) {
+                            context.contentResolver.openOutputStream(uri, "wt")?.use { output ->
+                                for (offset in bytes.indices step 8192) {
+                                    coroutineContext.ensureActive()
+                                    output.write(bytes, offset, minOf(bytes.size - offset, 8192))
+                                }
+                            } ?: error("Не удалось сохранить файл.")
+                        }
                     }
                     message = "Заявки сохранены в XLSX."
                 } catch (error: CancellationException) { throw error }
@@ -164,8 +177,14 @@ private fun RequestsToolbar(state: SimpleOneUiState, actions: RequestsActions, c
                 DropdownMenuItem({ Text("Выйти из SimpleOne") }, { act(actions.onSignOut) }, enabled = state.isAuthorized)
                 HorizontalDivider()
                 DropdownMenuItem({ Text(if (state.closedArchive.requests.isEmpty()) "Загрузить заявки" else "Обновить заявки") },
-                    { act { import.launch(arrayOf("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")) } }, enabled = !archiveBusy)
-                DropdownMenuItem({ Text("Экспорт заявок XLSX") }, { act { export.launch("Инженер.xlsx") } }, enabled = !archiveBusy && state.closedArchive.requests.isNotEmpty())
+                    { act {
+                        importRevision = state.sessionRevision
+                        import.launch(arrayOf("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
+                    } }, enabled = state.isAuthorized && !archiveBusy)
+                DropdownMenuItem({ Text("Экспорт заявок XLSX") }, { act {
+                    exportRevision = state.sessionRevision
+                    export.launch("Инженер.xlsx")
+                } }, enabled = state.isAuthorized && !archiveBusy && state.closedArchive.requests.isNotEmpty())
                 if (state.mode == RequestsMode.Closed) {
                     HorizontalDivider()
                     DropdownMenuItem({ Text("Удалить за период…") }, { act { cleanupPeriod = true } }, enabled = !archiveBusy && dates.isNotEmpty())

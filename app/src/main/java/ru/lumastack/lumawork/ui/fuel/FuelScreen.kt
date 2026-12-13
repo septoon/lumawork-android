@@ -148,7 +148,7 @@ fun FuelRoute(
             modifier = modifier,
         )
         if (analyticsOpen) Dialog(onDismissRequest = { analyticsOpen = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-            FuelAnalyticsScreen(state.snapshot.records, onDismiss = { analyticsOpen = false })
+            FuelAnalyticsScreen(state.snapshot.records, state.snapshot.effectiveFuelRates, onDismiss = { analyticsOpen = false })
         }
         if (archiveOpen && archiveAvailable) Dialog(onDismissRequest = { if (!state.isSaving) archiveOpen = false }, properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnBackPress = !state.isSaving)) {
             FuelArchiveScreen(state, receipts, receiptsLoading, onOpenReceipts, onDismiss = { archiveOpen = false }, onEdit = fuelViewModel::edit, onDelete = fuelViewModel::requestDelete)
@@ -375,6 +375,7 @@ private fun FuelBalancePanel(state: FuelUiState) {
                 val headline = MaterialTheme.typography.headlineLarge
                 BasicText(
                     text = when {
+                        !totals.hasFuelNorm -> "Норма недоступна"
                         totals.adjustedFuelDiff < 0 -> "Перерасход ${number(-totals.adjustedFuelDiff)}\u00A0л"
                         totals.adjustedFuelDiff > 0 -> "Остаток ${number(totals.adjustedFuelDiff)}\u00A0л"
                         else -> "Баланс соблюдён"
@@ -431,7 +432,7 @@ private fun FuelMonthPanel(
             if (expanded) {
                 HorizontalDivider()
                 FuelLine("Пройдено км", "${number(month.totalMileage)} км")
-                FuelLine("Норма топлива", "${number(month.fuelNorm)} л")
+                FuelLine("Норма топлива", if (month.hasFuelNorm) "${number(ru.lumastack.lumawork.domain.fuel.FuelSummaryCalculator.roundedLiters(month.fuelNorm))} л" else "—")
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("Заправлено", Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
                     TextButton(onClick = { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); inRubles = !inRubles }) {

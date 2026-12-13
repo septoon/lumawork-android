@@ -95,14 +95,18 @@ fun rememberClientPersonalCommentsRepository(
     baseOrigin: String,
     json: Json,
     offline: Boolean,
+    simpleOneUserId: String?,
+    archiveSessionRevision: Long,
 ): ClientPersonalCommentsRepository {
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
-    val sessionScope = remember(session.user.id, session.token, baseOrigin, json) {
+    val sessionScope = remember(session.user.id, session.token, simpleOneUserId, archiveSessionRevision, baseOrigin, json) {
         CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]))
     }
     val repository = remember(sessionScope) {
-        ClientPersonalCommentsRepository(session, OkHttpClientPersonalCommentsApi(baseOrigin, json), FileClientPersonalCommentsCache(context, json), sessionScope = sessionScope)
+        val owner = simpleOneUserId?.let { ru.lumastack.lumawork.data.simpleone.simpleOneOwnerScope(session.user.id, it) }
+        ClientPersonalCommentsRepository(session, OkHttpClientPersonalCommentsApi(baseOrigin, json),
+            FileClientPersonalCommentsCache(context, json), sessionScope = sessionScope, cacheOwner = owner)
     }
     DisposableEffect(sessionScope) { onDispose { sessionScope.cancel() } }
     LaunchedEffect(repository, offline) { repository.initialize { offline } }

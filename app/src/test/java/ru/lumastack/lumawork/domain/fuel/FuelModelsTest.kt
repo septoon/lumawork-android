@@ -18,6 +18,7 @@ class FuelModelsTest {
     fun `summary matches base norm and compensation rules`() {
         val summary = FuelSummaryCalculator.build(
             listOf(FuelRecord(id = "1", date = "2026-08-12", mileage = 100.0, liters = 8.0, fuelCost = 600.0)),
+            mapOf("2026-08" to 9.4),
         )
 
         assertEquals(100.0, summary.totals.totalMileage, 0.001)
@@ -27,12 +28,19 @@ class FuelModelsTest {
     }
 
     @Test
-    fun `special month end applies seven percent rate increase`() {
-        val summary = FuelSummaryCalculator.build(
-            listOf(FuelRecord(date = "2026-03-31", mileage = 100.0)),
-        )
-
-        assertEquals(10.058, summary.totals.fuelNorm, 0.001)
+    fun `effective rates are selected by month and rounded after summation`() {
+        val december = FuelRecord(date = "2026-12-03", mileage = 107.0, liters = 20.0, fuelConsumptionRate = 15.0)
+        val november = FuelRecord(date = "2026-11-30", mileage = 100.0, liters = 5.0)
+        val summary = FuelSummaryCalculator.build(listOf(november, december), mapOf("2026-11" to 9.4, "2026-12" to 10.1))
+        val winter = summary.monthly.last()
+        assertEquals(10.8, FuelSummaryCalculator.roundedLiters(winter.fuelNorm), 0.001)
+        assertEquals(-9.2, winter.fuelDiff, 0.001)
+        assertEquals(4.4, summary.monthly.first().fuelDiff, 0.001)
+        assertEquals(-4.8, summary.totals.fuelDiff, 0.001)
+        val unavailable = FuelSummaryCalculator.build(listOf(december))
+        org.junit.Assert.assertFalse(unavailable.totals.hasFuelNorm)
+        assertEquals("—", unavailable.monthly.single().diffLabel)
+        assertEquals(20.0, unavailable.totals.totalLiters, 0.001)
     }
 
     @Test
@@ -48,6 +56,7 @@ class FuelModelsTest {
                     amount = 76.0,
                 ),
             ),
+            mapOf("2026-08" to 9.4),
         )
 
         assertEquals(1.0, summary.totals.effectiveDebtDeductionLiters, 0.001)
@@ -74,15 +83,6 @@ class FuelModelsTest {
             ),
         )
     }
-    @Test fun `record norm override takes precedence over the seasonal fallback including zero`() {
-        val summary = FuelSummaryCalculator.build(listOf(
-            FuelRecord(date = "2026-03-31", mileage = 100.0, fuelConsumptionRate = 12.0),
-            FuelRecord(date = "2026-03-31", mileage = 100.0, fuelConsumptionRate = 0.0),
-        ))
-        assertEquals(12.0, summary.totals.fuelNorm, 0.0001)
-        assertEquals(6.0, summary.monthly.single().approvedRate, 0.0001)
-    }
-
     @Test fun `debt conversions respect explicit zeros and both supplied units`() {
         val summary = FuelSummaryCalculator.build(listOf(
             FuelRecord(date = "2026-06-10", mileage = 100.0),

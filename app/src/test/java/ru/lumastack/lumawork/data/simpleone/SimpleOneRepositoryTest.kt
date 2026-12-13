@@ -2,6 +2,7 @@ package ru.lumastack.lumawork.data.simpleone
 
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.awaitCancellation
@@ -54,11 +55,97 @@ import ru.lumastack.lumawork.domain.timereport.TimeReportEntry
 import ru.lumastack.lumawork.domain.backpack.BackpackItem
 
 class SimpleOneRepositoryTest {
+    @Test fun `unknown legacy archive is hidden before login and never merged into a confirmed archive`() = runBlocking {
+        val sessions = FakeSimpleOneSessionStore()
+        val legacy = ClosedSimpleOneArchive((1..1000).map {
+            request().copy(sysId = "a-$it", number = "A-$it", customer = "A")
+        }, isComplete = true, queryRevision = 2, syncUserId = "")
+        val cache = FakeSimpleOneSupplementalCache().apply { archives["U"] = legacy }
+        val record = request().copy(sysId = "b", number = "B", customer = "B")
+        val repository = SimpleOneRepository(FakeSimpleOneApi(closed = listOf(record)), sessions, FakeSimpleOneCache(), cache)
+        assertNull(repository.readClosedArchive("U"))
+        repository.authenticate("U", "b", "password")
+        assertEquals(listOf("B"), repository.refreshClosedArchive("U").requests.map { it.number })
+        assertEquals(legacy, cache.archives["U"])
+        repository.signOut("U")
+        assertNull(repository.readClosedArchive("U"))
+        assertTrue(runCatching { repository.exportClosedArchive("U") }.exceptionOrNull() is SimpleOneFailure.MissingCredentials)
+    }
+
+    @Test fun `archive and exports stay with both identities across logout and restart`() = runBlocking {
+        val sessions = FakeSimpleOneSessionStore()
+        val active = FakeSimpleOneCache()
+        val directory = java.nio.file.Files.createTempDirectory("simpleone-owner-test").toFile()
+        val recordsA = (1..1000).map {
+            request().copy(sysId = "a-$it", number = "REQ-$it", customer = "A", address = "address-A")
+        }
+        val recordsB = listOf(request().copy(sysId = "b-1", number = "REQ-1", customer = "B", address = "address-B"))
+        val api = object : SimpleOneApi by FakeSimpleOneApi() {
+            override suspend fun login(username: String, password: String) = username
+            override suspend fun currentUser(authKey: String) = SimpleOneUser(authKey, authKey, "", "")
+        }
+        fun repository() = SimpleOneRepository(api, sessions, active,
+            FileSimpleOneSupplementalCache(directory, kotlinx.serialization.json.Json { encodeDefaults = true }))
+        try {
+            val repo = repository()
+            repo.authenticate("U", "A", "password")
+            repo.importClosedArchive("U", ClosedRequestsXlsxExport.create(recordsA))
+            assertEquals(1000, repo.readClosedArchive("U")?.requests?.size)
+            repo.signOut("U")
+            assertNull(repository().readClosedArchive("U"))
+
+            repo.authenticate("U", "B", "password")
+            assertNull(repository().readClosedArchive("U"))
+            repo.importClosedArchive("U", ClosedRequestsXlsxExport.create(recordsB))
+            val exported = SimpleOneXlsxParser.parse(repository().exportClosedArchive("U"))
+            assertEquals(listOf("B"), exported.map { it.customer })
+            assertEquals(listOf("address-B"), exported.map { it.address })
+
+            repo.authenticate("V", "A", "password")
+            assertNull(repository().readClosedArchive("V"))
+            assertNull(repository().readClosedArchive("U"))
+            repo.authenticate("V", "B", "password")
+            assertNull(repository().readClosedArchive("V"))
+            repo.authenticate("U", "A", "password")
+            assertEquals(1000, repository().readClosedArchive("U")?.requests?.size)
+            assertTrue(repository().readClosedArchive("U")!!.requests.all { it.customer == "A" })
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test fun `late wide baseline cannot replace archive after identity change`() = runBlocking {
+        val sessions = FakeSimpleOneSessionStore()
+        val cache = FakeSimpleOneSupplementalCache()
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val row = request().copy(requestType = "install", resolvedAt = "2026-10-27 10:00:00", closureCode = "Решено с выездом")
+        val api = object : SimpleOneApi by FakeSimpleOneApi() {
+            override suspend fun login(username: String, password: String) = username
+            override suspend fun currentUser(authKey: String) = SimpleOneUser(authKey, authKey, "", "")
+            override suspend fun exportClosedRequests(userId: String, authKey: String): ByteArray {
+                entered.complete(Unit)
+                release.await()
+                return ClosedRequestsXlsxExport.create(listOf(row.copy(customer = userId)))
+            }
+        }
+        val repo = SimpleOneRepository(api, sessions, FakeSimpleOneCache(), cache)
+        repo.authenticate("U", "A", "password")
+        val sync = async { runCatching { repo.refreshClosedArchive("U") }.exceptionOrNull() }
+        entered.await()
+        repo.signOut("U")
+        repo.authenticate("U", "B", "password")
+        release.complete(Unit)
+        assertTrue(sync.await() is CancellationException)
+        assertNull(repo.readClosedArchive("U"))
+        assertNull(cache.archives[simpleOneOwnerScope("U", "A")])
+    }
+
     @Test fun `failed later page retains checked rows without advancing the saved cursor`() = runBlocking {
         val sessions = FakeSimpleOneSessionStore().apply { save(StoredSimpleOneSession("owner", "auth", "engineer")) }
         val cursor = ClosedRequestsSyncCursor("2026-10-27 12:00:00", "old")
         val cache = FakeSimpleOneSupplementalCache().apply {
-            archives["owner"] = ClosedSimpleOneArchive(listOf(request()), isComplete = true, queryRevision = 2,
+            archives[ownerArchive] = ClosedSimpleOneArchive(listOf(request()), isComplete = true, queryRevision = 2,
                 syncUserId = "simple-user", wideCursor = cursor)
         }
         val client = okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
@@ -73,7 +160,7 @@ class SimpleOneRepositoryTest {
             sessionFingerprint = simpleOneSessionFingerprint(sessions.read("owner")!!))
         val repository = SimpleOneRepository(api, sessions, FakeSimpleOneCache(), cache)
         assertTrue(runCatching { repository.refreshClosedArchive("owner", snapshot) }.isFailure)
-        val saved = cache.archives.getValue("owner")
+        val saved = cache.archives.getValue(ownerArchive)
         assertEquals(setOf("REQ1", "REQ-new"), saved.requests.map { it.number }.toSet())
         assertEquals(cursor, saved.wideCursor)
         assertEquals("2026-10-28 12:00:00", saved.syncRecords["new"]?.updatedAt)
@@ -95,7 +182,7 @@ class SimpleOneRepositoryTest {
         ).let { it as kotlinx.serialization.json.JsonObject }, ru.lumastack.lumawork.domain.simpleone.SimpleOneRequestSource.Closed)
         val repository = SimpleOneRepository(FakeSimpleOneApi(closed = listOf(incomplete)), sessions, FakeSimpleOneCache(), cache, workStatistics = stats)
         assertTrue(runCatching { repository.refreshClosedArchive("owner") }.isFailure)
-        assertNull(cache.readClosedArchive("owner"))
+        assertNull(cache.readClosedArchive(ownerArchive))
         assertNull(disk.read("owner").pending)
         assertTrue(disk.read("owner").dirty)
     }
@@ -104,7 +191,7 @@ class SimpleOneRepositoryTest {
         val events = mutableListOf<String>()
         val sessions = FakeSimpleOneSessionStore().apply { save(StoredSimpleOneSession("owner", "auth", "engineer")) }
         val cache = FakeSimpleOneSupplementalCache().apply {
-            saveClosedArchive("owner", ClosedSimpleOneArchive(listOf(request().copy(number = "LOCAL-ONLY")), 1L, true, ClosedArchiveSource.Xlsx, 2,
+            saveClosedArchive(ownerArchive, ClosedSimpleOneArchive(listOf(request().copy(number = "LOCAL-ONLY")), 1L, true, ClosedArchiveSource.Xlsx, 2,
                 syncUserId = "simple-user", wideCursor = ClosedRequestsSyncCursor("v", "id"), lastWideSyncAtEpochMillis = 1L))
         }
         val statsDisk = ru.lumastack.lumawork.data.analytics.WorkStatisticsSourceIndex(java.nio.file.Files.createTempDirectory("stats-source").toFile(), kotlinx.serialization.json.Json { encodeDefaults = true })
@@ -135,7 +222,7 @@ class SimpleOneRepositoryTest {
         val session = StoredSimpleOneSession("owner", "auth", "engineer")
         val sessions = FakeSimpleOneSessionStore().apply { save(session) }
         val cache = FakeSimpleOneSupplementalCache().apply {
-            saveClosedArchive("owner", ClosedSimpleOneArchive(emptyList(), 1L, true, ClosedArchiveSource.Xlsx, 2,
+            saveClosedArchive(ownerArchive, ClosedSimpleOneArchive(emptyList(), 1L, true, ClosedArchiveSource.Xlsx, 2,
                 syncUserId = "simple-user", wideCursor = ClosedRequestsSyncCursor("2026-10-27 10:00:00", "old"),
                 lastWideSyncAtEpochMillis = syncedAt.toEpochMilli()))
         }
@@ -199,7 +286,7 @@ class SimpleOneRepositoryTest {
         val record = request().copy(state = "Закрыта", requestType = "returnEquip", registeredAt = "2026-10-27 10:00:00",
             sysUpdatedAt = "2026-10-29 12:01:00")
         val cache = FakeSimpleOneSupplementalCache().apply {
-            archives["owner"] = ClosedSimpleOneArchive(listOf(record), isComplete = true, queryRevision = 2,
+            archives[ownerArchive] = ClosedSimpleOneArchive(listOf(record), isComplete = true, queryRevision = 2,
                 syncRevision = 1, syncUserId = "simple-user", monthlyCursor = monthly)
         }
         val sessions = FakeSimpleOneSessionStore().apply { save(StoredSimpleOneSession("owner", "auth", "engineer")) }
@@ -223,7 +310,7 @@ class SimpleOneRepositoryTest {
         val historical = existing.copy(sysId = "historic", number = "REQ-HISTORY")
         val old = ClosedSimpleOneArchive(listOf(existing, historical), isComplete = true, queryRevision = 2,
             syncRevision = 1, syncUserId = "simple-user", monthlyCursor = monthly)
-        val cache = FakeSimpleOneSupplementalCache().apply { archives["owner"] = old }
+        val cache = FakeSimpleOneSupplementalCache().apply { archives[ownerArchive] = old }
         val sessions = FakeSimpleOneSessionStore().apply { save(StoredSimpleOneSession("owner", "auth", "engineer")) }
         val fresh = existing.copy(contactPhone = "", engineerComment = "Новый комментарий", tableFields = emptyMap(),
             sysUpdatedAt = "2026-10-29 12:01:00")
@@ -233,7 +320,7 @@ class SimpleOneRepositoryTest {
             closedHeads = mapOf(ClosedRequestsSyncScope.Monthly to monthly, ClosedRequestsSyncScope.All to head),
             beforeExport = {
                 assertEquals(ClosedRequestsSyncScope.entries.toSet(), api.headCalls.toSet())
-                assertEquals(old, cache.archives["owner"])
+                assertEquals(old, cache.archives[ownerArchive])
             })
         val first = SimpleOneRepository(api, sessions, FakeSimpleOneCache(), cache).refreshClosedArchive("owner")
         assertEquals(1, api.exportCalls)
@@ -256,7 +343,7 @@ class SimpleOneRepositoryTest {
         val head = ClosedRequestsSyncCursor("2026-10-29 12:00:00", "request-2")
         val old = ClosedSimpleOneArchive(listOf(request()), isComplete = true, queryRevision = 2,
             syncRevision = 1, syncUserId = "simple-user", monthlyCursor = monthly)
-        val cache = FakeSimpleOneSupplementalCache().apply { archives["owner"] = old }
+        val cache = FakeSimpleOneSupplementalCache().apply { archives[ownerArchive] = old }
         val sessions = FakeSimpleOneSessionStore().apply { save(StoredSimpleOneSession("owner", "auth", "engineer")) }
         val api = FakeSimpleOneApi(error = SimpleOneFailure.Http(500, "Unavailable"),
             closedHeads = mapOf(ClosedRequestsSyncScope.Monthly to monthly, ClosedRequestsSyncScope.All to head))
@@ -266,13 +353,13 @@ class SimpleOneRepositoryTest {
             .refreshClosedArchive("owner", snapshot) }.isFailure)
         assertEquals(1, api.exportCalls)
         assertEquals(0, api.syncCalls)
-        assertEquals(old, cache.archives["owner"])
+        assertEquals(old, cache.archives[ownerArchive])
     }
 
     @Test fun `a new TIN in description replaces the old direct TIN`() = runBlocking {
         val oldRecord = request().copy(tableFields = mapOf("ИНН ТСП" to "1234567890"))
         val cache = FakeSimpleOneSupplementalCache().apply {
-            archives["owner"] = ClosedSimpleOneArchive(listOf(oldRecord), isComplete = true, queryRevision = 2,
+            archives[ownerArchive] = ClosedSimpleOneArchive(listOf(oldRecord), isComplete = true, queryRevision = 2,
                 syncRevision = 1, syncUserId = "simple-user", wideCursor = ClosedRequestsSyncCursor("2026-10-27 12:00:00", "request-1"))
         }
         val sessions = FakeSimpleOneSessionStore().apply { save(StoredSimpleOneSession("owner", "auth", "engineer")) }
@@ -281,11 +368,12 @@ class SimpleOneRepositoryTest {
         assertEquals("9876543210", result.requests.single().tableFields["ИНН ТСП"])
     }
 
-    @Test fun `legacy list baseline preserves extra cached export fields`() = runBlocking {
+    @Test fun `list baseline preserves extra fields only from the same owner archive`() = runBlocking {
         val oldRecord = request().copy(requestType = "returnEquip", registeredAt = "2026-10-27 10:00:00",
             tableFields = mapOf("SN POS установка" to "00001234", "ИНН ТСП" to "1234567890"))
         val cache = FakeSimpleOneSupplementalCache().apply {
-            archives["owner"] = ClosedSimpleOneArchive(listOf(oldRecord), isComplete = true, queryRevision = 2)
+            archives[ownerArchive] = ClosedSimpleOneArchive(listOf(oldRecord), isComplete = true, queryRevision = 2,
+                syncUserId = "simple-user")
         }
         val sessions = FakeSimpleOneSessionStore().apply { save(StoredSimpleOneSession("owner", "auth", "engineer")) }
         val api = FakeSimpleOneApi(closed = listOf(oldRecord.copy(tableFields = emptyMap())))
@@ -297,7 +385,7 @@ class SimpleOneRepositoryTest {
     @Test fun `a sync cannot overwrite a saved valid merchant TIN with an invalid value`() = runBlocking {
         val oldRecord = request().copy(tableFields = mapOf("ИНН ТСП" to "1234567890"))
         val old = ClosedSimpleOneArchive(listOf(oldRecord), isComplete = true, queryRevision = 2, syncRevision = 1, syncUserId = "simple-user", wideCursor = ClosedRequestsSyncCursor("2026-10-27 12:00:00", "request-1"))
-        val cache = FakeSimpleOneSupplementalCache().apply { archives["owner"] = old }
+        val cache = FakeSimpleOneSupplementalCache().apply { archives[ownerArchive] = old }
         val sessions = FakeSimpleOneSessionStore().apply { save(StoredSimpleOneSession("owner", "auth", "engineer")) }
         val api = FakeSimpleOneApi(closed = listOf(request().copy(tableFields = mapOf("ИНН ТСП" to "123..."))))
         val result = SimpleOneRepository(api, sessions, FakeSimpleOneCache(), cache).refreshClosedArchive("owner")
@@ -309,7 +397,7 @@ class SimpleOneRepositoryTest {
         val old = ClosedSimpleOneArchive(emptyList(), isComplete = true, queryRevision = 2,
             syncRevision = 1, syncUserId = "simple-user", wideCursor = recent,
             syncRecords = mapOf("request-1" to ClosedRequestsSyncRecord("REQ1", "2026-10-26 12:00:00")))
-        val cache = FakeSimpleOneSupplementalCache().apply { archives["owner"] = old }
+        val cache = FakeSimpleOneSupplementalCache().apply { archives[ownerArchive] = old }
         val sessions = FakeSimpleOneSessionStore().apply { save(StoredSimpleOneSession("owner", "auth", "engineer")) }
         val api = FakeSimpleOneApi(closed = listOf(request().copy(requestType = "returnEquip", registeredAt = "2026-10-26 10:00:00", sysUpdatedAt = "2026-10-26 12:00:00")))
         val result = SimpleOneRepository(api, sessions, FakeSimpleOneCache(), cache).refreshClosedArchive("owner")
@@ -323,7 +411,7 @@ class SimpleOneRepositoryTest {
         val wide = ClosedRequestsSyncCursor("2026-10-27 12:00:00", "historic")
         val archive = ClosedSimpleOneArchive(listOf(old), isComplete = true, queryRevision = 2,
             syncRevision = 1, syncUserId = "simple-user", wideCursor = wide, monthlyCursor = wide, lastWideSyncAtEpochMillis = 100)
-        val cache = FakeSimpleOneSupplementalCache().apply { archives["owner"] = archive }
+        val cache = FakeSimpleOneSupplementalCache().apply { archives[ownerArchive] = archive }
         val sessions = FakeSimpleOneSessionStore().apply { save(StoredSimpleOneSession("owner", "auth", "engineer")) }
         val result = SimpleOneRepository(FakeSimpleOneApi(closed = listOf(recent)), sessions, FakeSimpleOneCache(), cache)
             .refreshClosedArchive("owner", scope = ClosedRequestsSyncScope.Monthly)
@@ -338,31 +426,32 @@ class SimpleOneRepositoryTest {
         val cursor = ClosedRequestsSyncCursor("2026-10-27 12:00:00", "request-1")
         val old = ClosedSimpleOneArchive(listOf(request()), isComplete = true, queryRevision = 2,
             syncRevision = 1, syncUserId = "simple-user", monthlyCursor = cursor, wideCursor = cursor)
-        val cache = FakeSimpleOneSupplementalCache().apply { archives["owner"] = old }
+        val cache = FakeSimpleOneSupplementalCache().apply { archives[ownerArchive] = old }
         val sessions = FakeSimpleOneSessionStore().apply { save(StoredSimpleOneSession("owner", "auth", "engineer")) }
         val api = FakeSimpleOneApi(error = SimpleOneFailure.Http(500, "Unavailable"))
         val snapshot = SimpleOneSnapshot(currentUser = SimpleOneUser("simple-user", "engineer", "Иван", "Инженеров"),
             sessionFingerprint = simpleOneSessionFingerprint(sessions.read("owner")!!))
         assertTrue(runCatching { SimpleOneRepository(api, sessions, FakeSimpleOneCache(), cache)
             .refreshClosedArchive("owner", snapshot, ClosedRequestsSyncScope.Monthly) }.isFailure)
-        assertEquals(old, cache.archives["owner"])
+        assertEquals(old, cache.archives[ownerArchive])
     }
 
     @Test fun `sync identity conflict cannot replace a saved request or advance cursor`() = runBlocking {
         val old = ClosedSimpleOneArchive(listOf(request()), isComplete = true, queryRevision = 2,
             syncRevision = 1, syncUserId = "simple-user", wideCursor = ClosedRequestsSyncCursor("2026-10-27 12:00:00", "request-1"), syncRecords = mapOf("request-1" to ClosedRequestsSyncRecord("REQ1", "2026-10-27 12:00:00")))
-        val cache = FakeSimpleOneSupplementalCache().apply { archives["owner"] = old }
+        val cache = FakeSimpleOneSupplementalCache().apply { archives[ownerArchive] = old }
         val sessions = FakeSimpleOneSessionStore().apply { save(StoredSimpleOneSession("owner", "auth", "engineer")) }
         val api = FakeSimpleOneApi(closed = listOf(request().copy(sysId = "wrong-id", sysUpdatedAt = "2026-10-28 12:00:00")))
         assertTrue(runCatching { SimpleOneRepository(api, sessions, FakeSimpleOneCache(), cache).refreshClosedArchive("owner") }.isFailure)
-        assertEquals(old, cache.archives["owner"])
+        assertEquals(old, cache.archives[ownerArchive])
     }
 
     @Test fun `hydration preserves list version when detail response omits it`() = runBlocking {
         val api = FakeSimpleOneApi(closed = listOf(request().copy(sysUpdatedAt = "2026-10-28 12:00:00")),
             closedDetail = { it.copy(requestType = "returnEquip", registeredAt = "2026-10-27 10:00:00", sysUpdatedAt = "") })
         val cache = FakeSimpleOneSupplementalCache().apply {
-            archives["owner"] = ClosedSimpleOneArchive(listOf(request()), isComplete = true, queryRevision = 2, wideCursor = ClosedRequestsSyncCursor("2026-10-27 12:00:00", "request-1"))
+            archives[ownerArchive] = ClosedSimpleOneArchive(listOf(request()), isComplete = true, queryRevision = 2,
+                syncUserId = "simple-user", wideCursor = ClosedRequestsSyncCursor("2026-10-27 12:00:00", "request-1"))
         }
         val sessions = FakeSimpleOneSessionStore().apply { save(StoredSimpleOneSession("owner", "auth", "engineer")) }
         val repo = SimpleOneRepository(api, sessions, FakeSimpleOneCache(), cache)
@@ -374,7 +463,7 @@ class SimpleOneRepositoryTest {
     @Test fun `unchanged archive reuses rows and server cursor after repository recreation`() = runBlocking {
         val record = request().copy(requestType = "returnEquip", registeredAt = "2026-10-27 10:00:00", sysUpdatedAt = "2026-10-28 12:00:00")
         val cache = FakeSimpleOneSupplementalCache().apply {
-            archives["owner"] = ClosedSimpleOneArchive(listOf(record), isComplete = true, queryRevision = 2,
+            archives[ownerArchive] = ClosedSimpleOneArchive(listOf(record), isComplete = true, queryRevision = 2,
                 syncRevision = 1, syncUserId = "simple-user", wideCursor = ClosedRequestsSyncCursor("2026-10-27 12:00:00", "request-1"))
         }
         val api = FakeSimpleOneApi(closed = listOf(record))
@@ -390,13 +479,13 @@ class SimpleOneRepositoryTest {
     @Test fun `failed incremental hydration does not advance cursor or replace archive`() = runBlocking {
         val old = ClosedSimpleOneArchive(listOf(request()), isComplete = true, queryRevision = 2,
             syncUpdatedAt = "2026-10-27 12:00:00", syncUserId = "simple-user", wideCursor = ClosedRequestsSyncCursor("2026-10-27 12:00:00", "request-1"))
-        val cache = FakeSimpleOneSupplementalCache().apply { archives["owner"] = old }
+        val cache = FakeSimpleOneSupplementalCache().apply { archives[ownerArchive] = old }
         val api = FakeSimpleOneApi(closed = listOf(request().copy(sysUpdatedAt = "2026-10-28 12:00:00")),
             closedDetail = { throw SimpleOneFailure.InvalidResponse })
         val sessions = FakeSimpleOneSessionStore().apply { save(StoredSimpleOneSession("owner", "auth", "engineer")) }
         val result = runCatching { SimpleOneRepository(api, sessions, FakeSimpleOneCache(), cache).refreshClosedArchive("owner") }
         assertTrue(result.isFailure)
-        assertEquals(old, cache.archives["owner"])
+        assertEquals(old, cache.archives[ownerArchive])
     }
 
     @Test fun `ready archive refresh merges changes without another XLSX export`() = runBlocking {
@@ -404,7 +493,7 @@ class SimpleOneRepositoryTest {
         val changed = request().copy(requestType = "returnEquip", registeredAt = "2026-10-27 10:00:00", engineerComment = "Новый комментарий")
         val api = FakeSimpleOneApi(closed = listOf(changed))
         val cache = FakeSimpleOneSupplementalCache().apply {
-            archives["owner"] = ClosedSimpleOneArchive(listOf(old, changed.copy(engineerComment = "Старый комментарий")), isComplete = true, queryRevision = 2,
+            archives[ownerArchive] = ClosedSimpleOneArchive(listOf(old, changed.copy(engineerComment = "Старый комментарий")), isComplete = true, queryRevision = 2,
                 syncRevision = 1, syncUserId = "simple-user", wideCursor = ClosedRequestsSyncCursor("2026-10-27 12:00:00", "request-1"))
         }
         val sessions = FakeSimpleOneSessionStore().apply { save(StoredSimpleOneSession("owner", "auth", "engineer")) }
@@ -428,7 +517,7 @@ class SimpleOneRepositoryTest {
         assertEquals(setOf("one", "two"), result.requests.map { it.id }.toSet())
         assertTrue(result.requests.all { it.requestType == "returnEquip" })
         assertEquals(setOf("Отклонена", "Выполнена"), result.requests.map { it.state }.toSet())
-        assertEquals(result, cache.archives["owner"])
+        assertEquals(result, cache.archives[ownerArchive])
     }
 
     @Test fun `incomplete XLSX is enriched from details and retains extra columns in exports`() = runBlocking {
@@ -463,14 +552,14 @@ class SimpleOneRepositoryTest {
     @Test fun `failed or still incomplete details preserve previous archive`() = runBlocking {
         for (fails in listOf(true, false)) {
             val old = ClosedSimpleOneArchive(listOf(request().copy(number = "OLD")), isComplete = true, queryRevision = 2)
-            val cache = FakeSimpleOneSupplementalCache().apply { archives["owner"] = old }
+            val cache = FakeSimpleOneSupplementalCache().apply { archives[ownerArchive] = old }
             val api = FakeSimpleOneApi(closed = listOf(request()), closedDetail = {
                 if (fails) throw SimpleOneFailure.Http(500, "Unavailable") else it
             })
             val sessions = FakeSimpleOneSessionStore().apply { save(StoredSimpleOneSession("owner", "auth", "engineer")) }
             val result = runCatching { SimpleOneRepository(api, sessions, FakeSimpleOneCache(), cache).refreshClosedArchive("owner") }
             assertTrue(result.isFailure)
-            assertEquals(old, cache.archives["owner"])
+            assertEquals(old, cache.archives[ownerArchive])
             assertEquals(1, api.archiveCalls)
         }
     }
@@ -488,7 +577,7 @@ class SimpleOneRepositoryTest {
 
         assertEquals(1, snapshot.activeRequests.size)
         assertEquals(1234L, snapshot.updatedAtEpochMillis)
-        assertEquals(snapshot, cache.values["owner-1"])
+        assertEquals(snapshot, cache.values[simpleOneOwnerScope("owner-1", "simple-user")])
         assertNull(cache.values["owner-2"])
     }
 
@@ -554,10 +643,10 @@ class SimpleOneRepositoryTest {
     @Test
     fun `fresh detail cache avoids SimpleOne request`() = runBlocking {
         val api = FakeSimpleOneApi()
-        val session = StoredSimpleOneSession("owner-1", "auth", "engineer")
+        val session = StoredSimpleOneSession("owner-1", "auth", "engineer", "simple-user")
         val sessions = FakeSimpleOneSessionStore().apply { save(session) }
         val supplemental = FakeSimpleOneSupplementalCache().apply {
-            details["owner-1" to "request-1"] = SimpleOneDetailCacheEntry(
+            details[simpleOneOwnerScope("owner-1", "simple-user") to "request-1"] = SimpleOneDetailCacheEntry(
                 request().copy(description = "Сохранённые детали"),
                 cachedAtEpochMillis = 1_000L,
                 sessionFingerprint = simpleOneSessionFingerprint(session),
@@ -578,9 +667,9 @@ class SimpleOneRepositoryTest {
     }
 
     @Test fun `coordination detail cache rejects changed and unknown list versions`() = runBlocking {
-        val sessions = FakeSimpleOneSessionStore().apply { save(StoredSimpleOneSession("owner-1", "auth", "user")) }
+        val sessions = FakeSimpleOneSessionStore().apply { save(StoredSimpleOneSession("owner-1", "auth", "user", "simple-user")) }
         val supplemental = FakeSimpleOneSupplementalCache().apply {
-            details["owner-1" to "request-1"] = SimpleOneDetailCacheEntry(request().copy(sysUpdatedAt = "v1", description = "old"), 1_000L, simpleOneSessionFingerprint(sessions.read("owner-1")!!))
+            details[simpleOneOwnerScope("owner-1", "simple-user") to "request-1"] = SimpleOneDetailCacheEntry(request().copy(sysUpdatedAt = "v1", description = "old"), 1_000L, simpleOneSessionFingerprint(sessions.read("owner-1")!!))
         }
         val api = FakeSimpleOneApi()
         val repository = SimpleOneRepository(api, sessions, FakeSimpleOneCache(), supplemental) { 2_000L }
@@ -592,9 +681,9 @@ class SimpleOneRepositoryTest {
         assertEquals(2, api.detailCalls)
     }
     @Test fun `coordination network failure cannot replace current list version with stale cached detail`() = runBlocking {
-        val sessions = FakeSimpleOneSessionStore().apply { save(StoredSimpleOneSession("owner-1", "auth", "user")) }
+        val sessions = FakeSimpleOneSessionStore().apply { save(StoredSimpleOneSession("owner-1", "auth", "user", "simple-user")) }
         val supplemental = FakeSimpleOneSupplementalCache().apply {
-            details["owner-1" to "request-1"] = SimpleOneDetailCacheEntry(request().copy(sysUpdatedAt = "v1"), 1_000L, simpleOneSessionFingerprint(sessions.read("owner-1")!!))
+            details[simpleOneOwnerScope("owner-1", "simple-user") to "request-1"] = SimpleOneDetailCacheEntry(request().copy(sysUpdatedAt = "v1"), 1_000L, simpleOneSessionFingerprint(sessions.read("owner-1")!!))
         }
         val repository = SimpleOneRepository(FakeSimpleOneApi(error = SimpleOneFailure.Http(500, "error")), sessions,
             FakeSimpleOneCache(), supplemental) { 2_000L }
@@ -603,10 +692,10 @@ class SimpleOneRepositoryTest {
     @Test
     fun `stale detail cache is fallback for transient error`() = runBlocking {
         val sessionStore = FakeSimpleOneSessionStore().apply {
-            save(StoredSimpleOneSession("owner-1", "auth", "engineer"))
+            save(StoredSimpleOneSession("owner-1", "auth", "engineer", "simple-user"))
         }
         val supplemental = FakeSimpleOneSupplementalCache().apply {
-            details["owner-1" to "request-1"] = SimpleOneDetailCacheEntry(
+            details[simpleOneOwnerScope("owner-1", "simple-user") to "request-1"] = SimpleOneDetailCacheEntry(
                 request().copy(description = "Старая копия"),
                 cachedAtEpochMillis = 0L,
                 sessionFingerprint = simpleOneSessionFingerprint(sessionStore.read("owner-1")!!),
@@ -644,7 +733,7 @@ class SimpleOneRepositoryTest {
 
         assertEquals("CLOSED1", archive.requests.single().number)
         assertEquals(5_000L, archive.updatedAtEpochMillis)
-        assertEquals(archive, supplemental.archives["owner-1"])
+        assertEquals(archive, supplemental.archives[simpleOneOwnerScope("owner-1", "simple-user")])
         assertEquals(ClosedArchiveSource.ListApi, archive.source)
     }
 
@@ -686,7 +775,7 @@ class SimpleOneRepositoryTest {
         repository.signOut("owner")
         release.complete(Unit)
         assertTrue(pending.await().exceptionOrNull() is kotlinx.coroutines.CancellationException)
-        assertNull(cache.archives["owner"])
+        assertNull(cache.archives[ownerArchive])
     }
 
     @Test fun `late login after signout cannot restore credentials`() = runBlocking {
@@ -874,6 +963,8 @@ private class FakeSimpleOneSupplementalCache : SimpleOneSupplementalCache {
     }
 }
 
+private val ownerArchive = simpleOneOwnerScope("owner", "simple-user")
+
 private fun request() = SimpleOneRequest(
     sysId = "request-1",
     number = "REQ1",
@@ -903,7 +994,7 @@ class RequestsBootstrapTest {
                 }
             }
             val cache = FakeSimpleOneSupplementalCache().apply {
-                archives["owner"] = ClosedSimpleOneArchive(listOf(request()), isComplete = true, queryRevision = 2,
+                archives[ownerArchive] = ClosedSimpleOneArchive(listOf(request()), isComplete = true, queryRevision = 2,
                     syncUserId = "simple-user", wideCursor = oldCursor)
             }
             val model = model(SimpleOneRepository(api, session(), FakeSimpleOneCache(), cache))
@@ -954,7 +1045,7 @@ class RequestsBootstrapTest {
     private suspend fun settled(model: SimpleOneViewModel, complete: (SimpleOneUiState) -> Boolean = { true }) = withContext(Dispatchers.Default) {
         withTimeout(5_000) { model.state.first { !it.isInitializing && !it.isRestoringClosedArchive && !it.isRefreshingActive && !it.isClosedLoading && complete(it) } }
     }
-    private fun session() = FakeSimpleOneSessionStore().apply { save(StoredSimpleOneSession("owner", "key", "engineer")) }
+    private fun session() = FakeSimpleOneSessionStore().apply { save(StoredSimpleOneSession("owner", "key", "engineer", "simple-user")) }
 
     @Test fun `explicit XLSX import is not dropped during an in flight archive refresh`() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
@@ -962,14 +1053,14 @@ class RequestsBootstrapTest {
             val started = CompletableDeferred<Unit>()
             val api = FakeSimpleOneApi(beforeSync = { started.complete(Unit); awaitCancellation() })
             val cache = FakeSimpleOneSupplementalCache().apply {
-                archives["owner"] = ClosedSimpleOneArchive(listOf(request()), isComplete = true, queryRevision = 2,
+                archives[ownerArchive] = ClosedSimpleOneArchive(listOf(request()), isComplete = true, queryRevision = 2,
                     syncRevision = 1, syncUserId = "simple-user", wideCursor = ClosedRequestsSyncCursor("2026-10-27 12:00:00", "request-1"))
             }
             val model = model(SimpleOneRepository(api, session(), FakeSimpleOneCache(), cache))
             settled(model)
             model.refreshClosedRequests()
             withContext(Dispatchers.Default) { withTimeout(5_000) { started.await() } }
-            model.importArchive(makeSimpleOneXlsx(listOf("Номер заявки", "sys_id"), listOf(listOf("REQ-IMPORTED", "imported"))))
+            model.importArchive(model.state.value.sessionRevision, makeSimpleOneXlsx(listOf("Номер заявки", "sys_id"), listOf(listOf("REQ-IMPORTED", "imported"))))
             settled(model) { it.closedArchive.requests.any { request -> request.number == "REQ-IMPORTED" } }
             assertEquals(setOf("REQ1", "REQ-IMPORTED"), model.state.value.closedArchive.requests.map { it.number }.toSet())
         } finally { models.forEach { it.viewModelScope.coroutineContext[Job]?.cancelAndJoin() }; models.clear(); Dispatchers.resetMain() }
@@ -983,7 +1074,7 @@ class RequestsBootstrapTest {
             val directory = java.nio.file.Files.createTempDirectory("closed-refresh-tests").toFile()
             try {
                 val cache = FileSimpleOneSupplementalCache(directory, kotlinx.serialization.json.Json)
-                cache.saveClosedArchive("owner", ClosedSimpleOneArchive(listOf(record), isComplete = true, queryRevision = 2, wideCursor = ClosedRequestsSyncCursor("2026-10-27 12:00:00", "request-1")))
+                cache.saveClosedArchive(ownerArchive, ClosedSimpleOneArchive(listOf(record), isComplete = true, queryRevision = 2, syncUserId = "simple-user", wideCursor = ClosedRequestsSyncCursor("2026-10-27 12:00:00", "request-1")))
                 val model = model(SimpleOneRepository(FakeSimpleOneApi(closed = listOf(record)), session(), FakeSimpleOneCache(), cache))
                 settled(model)
                 val items = model.state.value.closedArchiveItems
@@ -1000,9 +1091,9 @@ class RequestsBootstrapTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         try {
             val storedSession = session()
-            val snapshot = SimpleOneSnapshot(activeRequests = listOf(request()),
-                sessionFingerprint = simpleOneSessionFingerprint(requireNotNull(storedSession.read("owner"))))
-            val activeCache = FakeSimpleOneCache().apply { values["owner"] = snapshot }
+            val snapshot = SimpleOneSnapshot(currentUser = SimpleOneUser("simple-user", "engineer", "Иван", "Инженеров"),
+                activeRequests = listOf(request()), sessionFingerprint = simpleOneSessionFingerprint(requireNotNull(storedSession.read("owner"))))
+            val activeCache = FakeSimpleOneCache().apply { values[ownerArchive] = snapshot }
             val archiveReadStarted = CompletableDeferred<Unit>()
             val archiveResult = CompletableDeferred<ClosedSimpleOneArchive?>()
             val archiveCache = object : SimpleOneSupplementalCache by FakeSimpleOneSupplementalCache() {
@@ -1046,7 +1137,7 @@ class RequestsBootstrapTest {
             val model = model(SimpleOneRepository(api, session(), FakeSimpleOneCache(), cache))
             archiveReadStarted.await()
             model.signOut()
-            archiveResult.complete(ClosedSimpleOneArchive(isComplete = true, queryRevision = 2))
+            archiveResult.complete(ClosedSimpleOneArchive(isComplete = true, queryRevision = 2, syncUserId = "simple-user"))
             advanceUntilIdle()
 
             assertFalse(model.state.value.isInitializing)
@@ -1091,8 +1182,8 @@ class RequestsBootstrapTest {
         try {
             val api = FakeSimpleOneApi()
             val archive = ClosedSimpleOneArchive(listOf(request().copy(resolvedAt = "2026-10-18 12:00:00")),
-                isComplete = true, queryRevision = 2)
-            val cache = FakeSimpleOneSupplementalCache().apply { archives["owner"] = archive }
+                isComplete = true, queryRevision = 2, syncUserId = "simple-user")
+            val cache = FakeSimpleOneSupplementalCache().apply { archives[ownerArchive] = archive }
             val model = model(SimpleOneRepository(api, session(), FakeSimpleOneCache(), cache), offline = true)
             settled(model)
             val prepared = model.state.value.closedArchiveItems
@@ -1113,8 +1204,8 @@ class RequestsBootstrapTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         try {
             val api = FakeSimpleOneApi(error = SimpleOneFailure.Http(500, "Unavailable"))
-            val archive = ClosedSimpleOneArchive(listOf(request()), isComplete = true, queryRevision = 2)
-            val cache = FakeSimpleOneSupplementalCache().apply { archives["owner"] = archive }
+            val archive = ClosedSimpleOneArchive(listOf(request()), isComplete = true, queryRevision = 2, syncUserId = "simple-user")
+            val cache = FakeSimpleOneSupplementalCache().apply { archives[ownerArchive] = archive }
             val model = model(SimpleOneRepository(api, session(), FakeSimpleOneCache(), cache))
             settled(model)
             val prepared = model.state.value.closedArchiveItems
@@ -1140,13 +1231,13 @@ class RequestsBootstrapTest {
         try {
             val api = FakeSimpleOneApi()
             val cache = FakeSimpleOneSupplementalCache().apply {
-                archives["owner"] = ClosedSimpleOneArchive(listOf(request()), isComplete = true, queryRevision = 2)
+                archives[ownerArchive] = ClosedSimpleOneArchive(listOf(request()), isComplete = true, queryRevision = 2, syncUserId = "simple-user")
             }
             val model = model(SimpleOneRepository(api, session(), FakeSimpleOneCache(), cache), offline = true)
             settled(model)
             val previous = model.state.value.closedArchiveItems
             val xlsx = makeSimpleOneXlsx(listOf("Номер заявки", "sys_id"), listOf(listOf("REQ2", "request-2")))
-            model.importArchive(xlsx)
+            model.importArchive(model.state.value.sessionRevision, xlsx)
             settled(model) { it.closedArchive.requests.size == 2 }
             assertEquals(setOf("request-1", "request-2"), model.state.value.closedArchiveItems.map { it.request.id }.toSet())
             org.junit.Assert.assertNotSame(previous, model.state.value.closedArchiveItems)
@@ -1162,8 +1253,8 @@ class RequestsBootstrapTest {
         try {
             val api = FakeSimpleOneApi()
             val cache = FakeSimpleOneSupplementalCache().apply {
-                archives["owner"] = ClosedSimpleOneArchive(listOf(request().copy(resolvedAt = "2026-10-15 12:00:00",
-                    closureCode = "Решено с выездом", requestType = "install")), isComplete = true, queryRevision = 2)
+                archives[ownerArchive] = ClosedSimpleOneArchive(listOf(request().copy(resolvedAt = "2026-10-15 12:00:00",
+                    closureCode = "Решено с выездом", requestType = "install")), isComplete = true, queryRevision = 2, syncUserId = "simple-user")
             }
             val model = model(SimpleOneRepository(api, session(), FakeSimpleOneCache(), cache), offline = true)
             settled(model)
@@ -1190,7 +1281,7 @@ class RequestsBootstrapTest {
             val done = request().copy(resolvedAt = "2026-10-15 12:00:00", closureCode = "Решено с выездом")
             val api = FakeSimpleOneApi(closed = listOf(done))
             val cache = FakeSimpleOneSupplementalCache().apply {
-                archives["owner"] = ClosedSimpleOneArchive(listOf(done), isComplete = true, queryRevision = 2)
+                archives[ownerArchive] = ClosedSimpleOneArchive(listOf(done), isComplete = true, queryRevision = 2, syncUserId = "simple-user")
             }
             val model = model(SimpleOneRepository(api, session(), FakeSimpleOneCache(), cache))
             settled(model)
@@ -1260,7 +1351,7 @@ class RequestsBootstrapTest {
             val api = FakeSimpleOneApi(beforeActive = { started.complete(Unit); release.await() },
                 beforeSync = { throw SimpleOneFailure.Unauthorized })
             val cache = FakeSimpleOneSupplementalCache().apply {
-                archives["owner"] = ClosedSimpleOneArchive(listOf(request()), isComplete = true, queryRevision = 2,
+                archives[ownerArchive] = ClosedSimpleOneArchive(listOf(request()), isComplete = true, queryRevision = 2,
                     syncRevision = 1, syncUserId = "simple-user", wideCursor = ClosedRequestsSyncCursor("2026-10-27 12:00:00", "request-1"))
             }
             val model = model(SimpleOneRepository(api, sessions, FakeSimpleOneCache(), cache))
@@ -1281,7 +1372,7 @@ class RequestsBootstrapTest {
         try {
             val api = FakeSimpleOneApi()
             val cache = FakeSimpleOneSupplementalCache().apply {
-                archives["owner"] = ClosedSimpleOneArchive(listOf(request()), isComplete = true, queryRevision = 2)
+                archives[ownerArchive] = ClosedSimpleOneArchive(listOf(request()), isComplete = true, queryRevision = 2, syncUserId = "simple-user")
             }
             val model = model(SimpleOneRepository(api, session(), FakeSimpleOneCache(), cache))
             settled(model)
@@ -1301,7 +1392,7 @@ class RequestsBootstrapTest {
             val api = FakeSimpleOneApi(beforeSync = { started.complete(Unit); release.await() })
             val now = 1_800_000_000_000L
             val cache = FakeSimpleOneSupplementalCache().apply {
-                archives["owner"] = ClosedSimpleOneArchive(listOf(request()), isComplete = true, queryRevision = 2,
+                archives[ownerArchive] = ClosedSimpleOneArchive(listOf(request()), isComplete = true, queryRevision = 2,
                     syncRevision = 1, syncUserId = "simple-user",
                     wideCursor = ClosedRequestsSyncCursor("2026-10-27 12:00:00", "request-1"),
                     lastWideSyncAtEpochMillis = now - 60_000)
@@ -1329,7 +1420,7 @@ class RequestsBootstrapTest {
             var now = 1_800_000_000_000L
             val cursor = ClosedRequestsSyncCursor("2026-10-27 12:00:00", "request-1")
             val cache = FakeSimpleOneSupplementalCache().apply {
-                archives["owner"] = ClosedSimpleOneArchive(
+                archives[ownerArchive] = ClosedSimpleOneArchive(
                     requests = listOf(request()), isComplete = true, queryRevision = 2,
                     syncUserId = "simple-user", monthlyCursor = cursor, wideCursor = cursor,
                     lastWideSyncAtEpochMillis = now,
@@ -1377,7 +1468,7 @@ class RequestsBootstrapTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         try {
             val api = FakeSimpleOneApi()
-            val cache = FakeSimpleOneSupplementalCache().apply { archives["owner"] = ClosedSimpleOneArchive(isComplete = true, queryRevision = 2) }
+            val cache = FakeSimpleOneSupplementalCache().apply { archives[ownerArchive] = ClosedSimpleOneArchive(isComplete = true, queryRevision = 2, syncUserId = "simple-user") }
             val model = model(SimpleOneRepository(api, session(), FakeSimpleOneCache(), cache), offline = true)
             settled(model)
             assertTrue(model.state.value.initialArchiveReady)
@@ -1391,7 +1482,7 @@ class RequestsBootstrapTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         try {
             val api = FakeSimpleOneApi()
-            val cache = FakeSimpleOneSupplementalCache().apply { archives["owner"] = ClosedSimpleOneArchive(listOf(request()), isComplete = true) }
+            val cache = FakeSimpleOneSupplementalCache().apply { archives[ownerArchive] = ClosedSimpleOneArchive(listOf(request()), isComplete = true) }
             val model = model(SimpleOneRepository(api, session(), FakeSimpleOneCache(), cache))
             settled(model)
             assertFalse(model.state.value.initialArchiveReady)
@@ -1401,7 +1492,7 @@ class RequestsBootstrapTest {
 
     @Test fun `local import export and inclusive cleanup preserve undated requests and never call API`() = runBlocking {
         val api = FakeSimpleOneApi()
-        val repo = SimpleOneRepository(api, FakeSimpleOneSessionStore(), FakeSimpleOneCache(), FakeSimpleOneSupplementalCache())
+        val repo = SimpleOneRepository(api, session(), FakeSimpleOneCache(), FakeSimpleOneSupplementalCache())
         val records = listOf(request().copy(number = "OLD", resolvedAt = "12.10.2026 12:00"),
             request().copy(sysId = "2", number = "KEEP", resolvedAt = "17.10.2026 12:00"),
             request().copy(sysId = "3", number = "UNDATED", resolvedAt = ""))

@@ -48,6 +48,7 @@ data class SimpleOneUiState(
     val showConnection: Boolean = false,
     val isOffline: Boolean = false,
     val isAuthorized: Boolean = false,
+    val sessionRevision: Long = 0,
     val isLoading: Boolean = false,
     val isClosedLoading: Boolean = false,
     val closedSyncProgressText: String? = null,
@@ -79,12 +80,26 @@ class SimpleOneViewModel(
     private var detailJob: Job? = null
     private var detailRevision = 0L
     private var authJob: Job? = null
+    private var logoutJob: Job? = null
     private var identityJob: Job? = null
-    private var sessionEpoch = 0L
+    @Volatile private var sessionEpoch = 0L
     private var lastWideAttemptAt: Long? = null
     private var statusFilterEdited = false
 
     init {
+        restore()
+    }
+
+    private var detached = false
+
+    fun detach() {
+        detached = true
+        clearProtectedState()
+    }
+
+    fun attach() {
+        if (!detached) return
+        detached = false
         restore()
     }
 
@@ -137,15 +152,20 @@ class SimpleOneViewModel(
         if (state.username.isBlank() || state.password.isBlank()) {
             mutableState.update { it.copy(errorMessage = "Укажите логин и пароль SimpleOne.") }; return
         }
+        clearProtectedState(showConnection = true)
         val epoch = sessionEpoch
-        mutableState.update { it.copy(isLoading = true, errorMessage = null, notice = null) }
+        mutableState.update { it.copy(isLoading = true) }
         authJob = viewModelScope.launch {
             try {
+                logoutJob?.join()
+                repository.signOut(ownerUserId)
                 repository.authenticate(ownerUserId, state.username, state.password)
+                val snapshot = repository.readSnapshot(ownerUserId)
                 if (epoch != sessionEpoch) return@launch
-                mutableState.update { it.copy(password = "", snapshot = SimpleOneSnapshot(), isAuthorized = true, isLoading = false, showConnection = false) }
-                if (!loadRequests) ensureCurrentUser()
-                else refreshActiveRequests()
+                mutableState.update { it.copy(snapshot = snapshot ?: SimpleOneSnapshot(), isAuthorized = true,
+                    isLoading = false, isRestoringClosedArchive = true, showConnection = false) }
+                restoreArchive(epoch)
+                if (epoch == sessionEpoch && loadRequests) refreshActiveRequests()
             } catch (error: CancellationException) { throw error }
             catch (error: Exception) {
                 if (epoch == sessionEpoch) mutableState.update { it.copy(isLoading = false,
@@ -165,9 +185,9 @@ class SimpleOneViewModel(
                 if (epoch == sessionEpoch) mutableState.update { it.copy(snapshot = if (it.snapshot.currentUser != null && it.snapshot.sessionFingerprint == snapshot.sessionFingerprint) it.snapshot else snapshot, isResolvingUser = false) }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) {
-                if (epoch == sessionEpoch) mutableState.update { it.copy(isResolvingUser = false,
-                    isAuthorized = it.isAuthorized && error !is SimpleOneFailure.Unauthorized && error !is SimpleOneFailure.MissingCredentials,
-                    errorMessage = error.userMessage()) }
+                if (!revokeIfUnauthorized(error, epoch)) {
+                    mutableState.update { it.copy(isResolvingUser = false, errorMessage = error.userMessage()) }
+                }
             }
         }
     }
@@ -192,9 +212,9 @@ class SimpleOneViewModel(
                 if (epoch == sessionEpoch) mutableState.update { it.copy(snapshot = snapshot, isAuthorized = true, isLoading = false, hydratingRequestIds = emptySet()) }
             } catch (error: CancellationException) { throw error }
             catch (error: Exception) {
-                if (epoch == sessionEpoch) mutableState.update { it.copy(isLoading = false, hydratingRequestIds = emptySet(),
-                    isAuthorized = it.isAuthorized && error !is SimpleOneFailure.Unauthorized,
-                    errorMessage = error.userMessage()) }
+                if (!revokeIfUnauthorized(error, epoch)) {
+                    mutableState.update { it.copy(isLoading = false, hydratingRequestIds = emptySet(), errorMessage = error.userMessage()) }
+                }
             } finally {
                 if (epoch == sessionEpoch) mutableState.update { it.copy(isLoading = false, hydratingRequestIds = emptySet()) }
             }
@@ -206,16 +226,34 @@ class SimpleOneViewModel(
     fun refreshWholeArchive() { loadClosedArchive(wide = true) }
 
     fun signOut() {
+        clearProtectedState()
+        logoutJob = viewModelScope.launch { repository.signOut(ownerUserId) }
+    }
+
+    private fun clearProtectedState(showConnection: Boolean = false) {
         sessionEpoch++
         activeJob?.cancel(); archiveJob?.cancel(); archiveRestoreJob?.cancel(); authJob?.cancel(); detailJob?.cancel(); identityJob?.cancel()
         archiveMutations.toList().forEach { it.cancel() }
-        mutableState.update { it.copy(password = "", isInitializing = false, isAuthorized = false, isLoading = false,
-            isClosedLoading = false, closedSyncProgressText = null, isRestoringClosedArchive = false, hydratingRequestIds = emptySet(), isDetailLoading = false, isResolvingUser = false, selectedRequest = null,
-            showConnection = false, errorMessage = null, closedErrorMessage = null, notice = null) }
-        viewModelScope.launch { repository.signOut(ownerUserId) }
+        lastWideAttemptAt = null
+        mutableState.update { current ->
+            SimpleOneUiState(username = current.username, mode = current.mode, statusFilter = current.statusFilter,
+                sortOrder = current.sortOrder, isOffline = current.isOffline, isInitializing = false,
+                sessionRevision = sessionEpoch, showConnection = showConnection)
+        }
+    }
+
+    private fun revokeIfUnauthorized(error: Throwable, epoch: Long): Boolean {
+        if (epoch != sessionEpoch) return true
+        if (error is SimpleOneFailure.Unauthorized || error is SimpleOneFailure.MissingCredentials) {
+            clearProtectedState()
+            mutableState.update { it.copy(errorMessage = error.userMessage(), closedErrorMessage = error.userMessage()) }
+            return true
+        }
+        return false
     }
 
     fun openRequest(request: SimpleOneRequest) {
+        if (!state.value.isAuthorized) return
         detailJob?.cancel()
         val epoch = sessionEpoch
         val revision = ++detailRevision
@@ -254,14 +292,23 @@ class SimpleOneViewModel(
         mutableState.update { it.copy(selectedRequest = null, isDetailLoading = false, detailErrorMessage = null) }
     }
     suspend fun browserAuthKey(): String? = if (isOffline) null else repository.storedSession(ownerUserId)?.authKey
-    suspend fun exportArchive(): ByteArray = repository.exportClosedArchive(ownerUserId)
+    suspend fun exportArchive(revision: Long, write: suspend (ByteArray) -> Unit) {
+        if (revision != sessionEpoch || !state.value.isAuthorized) throw SimpleOneFailure.MissingCredentials
+        repository.exportClosedArchive(ownerUserId) { bytes ->
+            if (revision != sessionEpoch || !state.value.isAuthorized) throw SimpleOneFailure.MissingCredentials
+            write(bytes)
+        }
+    }
 
-    fun importArchive(bytes: ByteArray) = mutateArchive { repository.importClosedArchive(ownerUserId, bytes) }
+    fun importArchive(revision: Long, bytes: ByteArray) {
+        if (revision == sessionEpoch) mutateArchive { repository.importClosedArchive(ownerUserId, bytes) }
+    }
     fun cleanupArchive(period: ru.lumastack.lumawork.domain.requests.ClosedRequestsPeriod?) = mutateArchive {
         repository.cleanupClosedArchive(ownerUserId) { request -> period == null ||
             ru.lumastack.lumawork.domain.requests.parseClosedRequestsDate(request.closedEffectiveTime())?.toLocalDate()?.let { it in period } == true }
     }
     private fun mutateArchive(block: suspend () -> ClosedSimpleOneArchive) {
+        if (!state.value.isAuthorized) return
         val epoch = sessionEpoch
         val previous = archiveJob
         // A picker result has priority over network polling; explicit local changes remain ordered.
@@ -289,6 +336,7 @@ class SimpleOneViewModel(
 
     private fun restore() {
         val epoch = sessionEpoch
+        mutableState.update { it.copy(isInitializing = true) }
         archiveRestoreJob = viewModelScope.launch {
             val session = localOrNull { repository.storedSession(ownerUserId) }
             val username = session?.username ?: localOrNull { repository.rememberedUsername(ownerUserId) }.orEmpty()
@@ -299,13 +347,18 @@ class SimpleOneViewModel(
             mutableState.update { it.copy(username = username, snapshot = cached ?: it.snapshot,
                 statusFilter = if (statusFilterEdited) it.statusFilter else statusFilter,
                 isAuthorized = session != null, isInitializing = false, isRestoringClosedArchive = true) }
-            val archive = localOrNull { repository.readClosedArchive(ownerUserId) }
-            val prepared = archive?.let { prepareArchive(it) } ?: PreparedArchive(emptyList(), ClosedRequestsAnalytics())
-            if (epoch != sessionEpoch) return@launch
-            mutableState.update { it.copy(
-                closedArchive = archive ?: it.closedArchive, closedArchiveItems = prepared.items, closedAnalytics = prepared.analytics, hasLoadedClosedArchive = archive != null,
-                initialArchiveReady = archive?.isReady == true, isRestoringClosedArchive = false) }
+            restoreArchive(epoch)
         }
+    }
+
+    private suspend fun restoreArchive(epoch: Long) {
+        val archive = localOrNull { repository.readClosedArchive(ownerUserId) }
+        val prepared = archive?.let { prepareArchive(it) } ?: PreparedArchive(emptyList(), ClosedRequestsAnalytics())
+        if (epoch != sessionEpoch) return
+        mutableState.update { it.copy(
+            closedArchive = archive ?: ClosedSimpleOneArchive(), closedArchiveItems = prepared.items,
+            closedAnalytics = prepared.analytics, hasLoadedClosedArchive = archive != null,
+            initialArchiveReady = archive?.isReady == true, isRestoringClosedArchive = false) }
     }
 
     private fun loadClosedArchive(wide: Boolean = false, allowRankingBaseline: Boolean = false) {
@@ -354,8 +407,9 @@ class SimpleOneViewModel(
                 throw error
             }
             catch (error: Exception) {
-                if (epoch == sessionEpoch) mutableState.update { it.copy(isClosedLoading = false,
-                    isAuthorized = it.isAuthorized && error !is SimpleOneFailure.Unauthorized, closedErrorMessage = error.userMessage()) }
+                if (!revokeIfUnauthorized(error, epoch)) {
+                    mutableState.update { it.copy(isClosedLoading = false, closedErrorMessage = error.userMessage()) }
+                }
             } finally {
                 if (epoch == sessionEpoch) mutableState.update { it.copy(isClosedLoading = false, closedSyncProgressText = null) }
             }

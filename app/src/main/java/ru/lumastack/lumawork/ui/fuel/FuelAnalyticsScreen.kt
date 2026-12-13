@@ -64,9 +64,9 @@ import ru.lumastack.lumawork.ui.theme.AppCard
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun FuelAnalyticsScreen(records: List<FuelRecord>, onDismiss: () -> Unit) {
+fun FuelAnalyticsScreen(records: List<FuelRecord>, effectiveFuelRates: Map<String, Double>, onDismiss: () -> Unit) {
     var selectedYear by rememberSaveable { mutableStateOf<String?>(null) }
-    val analytics = remember(records, selectedYear) { FuelAnalytics(records, selectedYear) }
+    val analytics = remember(records, selectedYear, effectiveFuelRates) { FuelAnalytics(records, selectedYear, effectiveFuelRates) }
     Scaffold(modifier = Modifier.background(appScreenBackground()), containerColor = androidx.compose.ui.graphics.Color.Transparent, topBar = {
         TopAppBar(colors = appTopBarColors(), title = { Text("Аналитика топлива") }, navigationIcon = {
             IconButton(onClick = onDismiss) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Назад") }
@@ -183,7 +183,7 @@ private fun ConsumptionChart(analytics: FuelAnalytics) {
                 }
                 Column(horizontalAlignment = Alignment.End, modifier = Modifier.width(40.dp)) {
                     Text(if (month.totalMileage > 0) number(actual, 1) else "—", color = actualColor, style = MaterialTheme.typography.labelSmall)
-                    Text(number(month.approvedRate, 1), color = muted, style = MaterialTheme.typography.labelSmall)
+                    Text(if (month.hasFuelNorm) number(month.approvedRate, 1) else "—", color = muted, style = MaterialTheme.typography.labelSmall)
                 }
             }
         }

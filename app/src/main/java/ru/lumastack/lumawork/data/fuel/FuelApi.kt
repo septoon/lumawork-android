@@ -33,6 +33,7 @@ import ru.lumastack.lumawork.domain.fuel.FuelRecordType
 interface FuelApi {
     suspend fun fuelTypes(token: String): List<String> = emptyList()
     suspend fun records(token: String): List<FuelRecord>
+    suspend fun overview(token: String): FuelRecordsResponse = FuelRecordsResponse(records(token))
     suspend fun create(token: String, draft: FuelDraft): FuelRecord
     suspend fun update(token: String, recordId: String, draft: FuelDraft): FuelRecord
     suspend fun delete(token: String, recordId: String)
@@ -63,8 +64,10 @@ class OkHttpFuelApi(
         return profile.fuelTypes.map(String::trim).filter(String::isNotBlank).ifEmpty { listOfNotNull(profile.fuelType?.trim()?.takeIf(String::isNotBlank)) }.distinct()
     }
 
-    override suspend fun records(token: String): List<FuelRecord> =
-        execute<FuelRecordsResponse>(request("/api/v2/fuel", token), ::normalizeFuelRecords).records
+    override suspend fun records(token: String): List<FuelRecord> = overview(token).records
+
+    override suspend fun overview(token: String): FuelRecordsResponse =
+        execute<FuelRecordsResponse>(request("/api/v2/fuel", token), ::normalizeFuelRecords)
 
     override suspend fun create(token: String, draft: FuelDraft): FuelRecord =
         execute(request("/api/v2/fuel", token, "POST", draft.payload(UUID.randomUUID().toString())), ::normalizeFuelRecord)
@@ -167,7 +170,10 @@ private data class GsmProfileResponse(val profile: GsmFuelProfile = GsmFuelProfi
 private data class GsmFuelProfile(val fuelTypes: List<String> = emptyList(), val fuelType: String? = null)
 
 @Serializable
-private data class FuelRecordsResponse(val records: List<FuelRecord> = emptyList())
+data class FuelRecordsResponse(
+    val records: List<FuelRecord> = emptyList(),
+    val effectiveFuelRates: Map<String, Double> = emptyMap(),
+)
 
 @Serializable
 private data class FuelPayload(

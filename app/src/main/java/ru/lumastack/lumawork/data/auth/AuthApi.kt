@@ -54,12 +54,12 @@ class OkHttpAuthApi(
 
     override suspend fun requestCode(email: String) {
         val request = post("/auth/request-code", RequestCodeBody(email))
-        execute(request).use(::requireSuccess)
+        execute(request) { requireSuccess(it) }
     }
 
     override suspend fun verifyCode(email: String, code: String): AppSession {
         val request = post("/auth/verify-code", VerifyCodeBody(email, code))
-        return execute(request).use { response ->
+        return execute(request) { response ->
             val body = requireSuccess(response)
             decode(body)
         }
@@ -67,7 +67,7 @@ class OkHttpAuthApi(
 
     override suspend fun currentUser(token: String): AppUser = withContext(Dispatchers.IO) {
         val request = requestBuilder("/me", token).get().build()
-        execute(request, timeoutSeconds = 8).use { response ->
+        execute(request, timeoutSeconds = 8) { response ->
             val body = requireSuccess(response)
             decode<CurrentUserResponse>(body).user
         }
@@ -77,14 +77,14 @@ class OkHttpAuthApi(
         val request = requestBuilder("/auth/logout", token)
             .post(ByteArray(0).toRequestBody(null))
             .build()
-        execute(request).use(::requireSuccess)
+        execute(request) { requireSuccess(it) }
     }
 
     override suspend fun deleteAccount(token: String, confirmationEmail: String) {
         val request = requestBuilder("/api/v2/account/delete", token)
             .post(json.encodeToString(AccountDeletionBody(confirmationEmail)).toRequestBody(JSON_MEDIA_TYPE))
             .build()
-        execute(request).use { response ->
+        execute(request) { response ->
             if (response.code != 204) {
                 requireSuccess(response, "Не удалось удалить аккаунт. Попробуйте ещё раз.")
                 throw AuthFailure.InvalidResponse
@@ -96,7 +96,7 @@ class OkHttpAuthApi(
         val request = requestBuilder("/api/v2/profile/route-addresses/sync", token)
             .apply { if (simpleOneAuth != null) header("X-SimpleOne-Auth", simpleOneAuth) }
             .post(ByteArray(0).toRequestBody(null)).build()
-        execute(request).use {
+        execute(request) {
             if (it.code == 403 && it.header("X-SimpleOne-Access") == "denied") throw IOException("Требуется авторизация SimpleOne.")
             decode<CurrentUserResponse>(requireSuccess(it)).user
         }
@@ -105,19 +105,19 @@ class OkHttpAuthApi(
     override suspend fun updateProfile(token: String, profile: UserProfile): AppUser = withContext(Dispatchers.IO) {
         val request = requestBuilder("/api/v2/profile", token)
             .put(json.encodeToString(profile).toRequestBody(JSON_MEDIA_TYPE)).build()
-        execute(request).use { decode<CurrentUserResponse>(requireSuccess(it)).user }
+        execute(request) { decode<CurrentUserResponse>(requireSuccess(it)).user }
     }
 
     override suspend fun uploadAvatar(token: String, bytes: ByteArray): AppUser = withContext(Dispatchers.IO) {
         val body = AvatarBody(Base64.getEncoder().encodeToString(bytes), "image/jpeg")
         val request = requestBuilder("/api/v2/profile/avatar", token)
             .post(json.encodeToString(body).toRequestBody(JSON_MEDIA_TYPE)).build()
-        execute(request).use { decode<CurrentUserResponse>(requireSuccess(it)).user }
+        execute(request) { decode<CurrentUserResponse>(requireSuccess(it)).user }
     }
 
     override suspend fun deleteAvatar(token: String): AppUser = withContext(Dispatchers.IO) {
         val request = requestBuilder("/api/v2/profile/avatar", token).delete().build()
-        execute(request).use { decode<CurrentUserResponse>(requireSuccess(it)).user }
+        execute(request) { decode<CurrentUserResponse>(requireSuccess(it)).user }
     }
 
     private inline fun <reified Body> post(path: String, body: Body): Request = requestBuilder(path)
@@ -133,15 +133,33 @@ class OkHttpAuthApi(
             if (token != null) header("Authorization", "Bearer $token")
         }
 
-    private suspend fun execute(request: Request, timeoutSeconds: Long = 45): Response {
-        val call = client.newCall(request)
-        call.timeout().timeout(timeoutSeconds, TimeUnit.SECONDS)
-        return try {
-            call.await()
-        } catch (error: IOException) {
-            throw AuthFailure.Network(error)
+    private suspend fun <T> execute(request: Request, timeoutSeconds: Long = 45, consume: (Response) -> T): T =
+        suspendCancellableCoroutine { continuation ->
+            val call = client.newCall(request)
+            call.timeout().timeout(timeoutSeconds, TimeUnit.SECONDS)
+            continuation.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, error: IOException) {
+                    continuation.resumeWithException(AuthFailure.Network(error))
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    if (!continuation.isActive) {
+                        response.close()
+                        return
+                    }
+                    // OkHttp delivers headers before the body. Consume and close the full
+                    // response here so neither reading nor decoding suspends the UI thread.
+                    try {
+                        continuation.resume(response.use(consume))
+                    } catch (error: IOException) {
+                        continuation.resumeWithException(AuthFailure.Network(error))
+                    } catch (error: Exception) {
+                        continuation.resumeWithException(error)
+                    }
+                }
+            })
         }
-    }
 
     private fun requireSuccess(response: Response, fallback: String = "Не удалось войти. Попробуйте ещё раз."): String {
         val body = response.body.string()
@@ -182,23 +200,6 @@ class OkHttpAuthApi(
             .retryOnConnectionFailure(true)
             .build()
     }
-}
-
-private suspend fun Call.await(): Response = suspendCancellableCoroutine { continuation ->
-    continuation.invokeOnCancellation { cancel() }
-    enqueue(object : Callback {
-        override fun onFailure(call: Call, e: IOException) {
-            if (continuation.isActive) continuation.resumeWithException(e)
-        }
-
-        override fun onResponse(call: Call, response: Response) {
-            if (continuation.isActive) {
-                continuation.resume(response)
-            } else {
-                response.close()
-            }
-        }
-    })
 }
 
 @Serializable

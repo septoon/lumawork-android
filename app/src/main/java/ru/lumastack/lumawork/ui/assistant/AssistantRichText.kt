@@ -17,9 +17,23 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import java.net.URI
+
+private val inlineMarkdown = Regex(
+    """\*\*(.+?)\*\*|`([^`]+)`|\[((?:\\.|[^\\\]])+)]\((<https?://[^\s<>]+>|https?://[^\s)]+)\)""",
+    RegexOption.IGNORE_CASE,
+)
+private val linkifiedMarkdown = Regex(inlineMarkdown.pattern + """|(https?://[^\s<>]+)""", RegexOption.IGNORE_CASE)
+private val escapedLinkText = Regex("""\\([\\\[\]])""")
+
+private fun webLink(value: String): String? {
+    val address = value.removeSurrounding("<", ">")
+    val uri = runCatching { URI(address) }.getOrNull() ?: return null
+    return uri.toASCIIString().takeIf { uri.host != null && uri.userInfo == null }
+}
 
 /** Basic Markdown text is selectable; responses never execute HTML or JavaScript. */
-@Composable internal fun AssistantRichText(value: String) {
+@Composable internal fun AssistantRichText(value: String, linkifyPlainUrls: Boolean = false) {
     val lines = value.lines()
     Column {
         var code = false
@@ -32,14 +46,23 @@ import androidx.compose.ui.unit.dp
                 style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace))
             else {
                 val annotated = buildAnnotatedString {
-                    val regex = Regex("\\*\\*(.+?)\\*\\*|`([^`]+)`|\\[([^]]+)\\]\\((https?://[^\\s)]+)\\)")
+                    val links = if (linkifyPlainUrls) linkifiedMarkdown else inlineMarkdown
                     var offset = 0
-                    for (match in regex.findAll(content)) {
+                    for (match in links.findAll(content)) {
                         append(content.substring(offset, match.range.first))
                         when {
                             match.groups[1] != null -> withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(match.groupValues[1]) }
                             match.groups[2] != null -> withStyle(SpanStyle(fontFamily = FontFamily.Monospace)) { append(match.groupValues[2]) }
-                            else -> withLink(LinkAnnotation.Url(match.groupValues[4])) { append(match.groupValues[3]) }
+                            match.groups[3] != null -> {
+                                val label = escapedLinkText.replace(match.groupValues[3], "$1")
+                                val url = webLink(match.groupValues[4])
+                                if (url == null) append(label) else withLink(LinkAnnotation.Url(url)) { append(label) }
+                            }
+                            else -> {
+                                val url = match.value.trimEnd('.', ',', ';', '!', '?', ')')
+                                if (webLink(url) == null) append(url) else withLink(LinkAnnotation.Url(url)) { append(url) }
+                                append(match.value.drop(url.length))
+                            }
                         }
                         offset = match.range.last + 1
                     }

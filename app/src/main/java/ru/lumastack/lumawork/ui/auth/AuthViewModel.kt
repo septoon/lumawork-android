@@ -5,6 +5,9 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -42,6 +45,7 @@ class AuthViewModel(private val repository: AuthRepository) : ViewModel() {
         ),
     )
     val state = mutableState.asStateFlow()
+    private var actionJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -82,6 +86,8 @@ class AuthViewModel(private val repository: AuthRepository) : ViewModel() {
                     notice = "Код отправлен на $normalizedEmail.",
                 )
             }
+        } catch (error: CancellationException) {
+            throw error
         } catch (_: AuthFailure.AccessRevoked) {
             showAccessRevoked()
         } catch (error: Exception) {
@@ -108,6 +114,8 @@ class AuthViewModel(private val repository: AuthRepository) : ViewModel() {
                     notice = null,
                 )
             }
+        } catch (error: CancellationException) {
+            throw error
         } catch (_: AuthFailure.AccessRevoked) {
             showAccessRevoked()
         } catch (error: Exception) {
@@ -116,8 +124,10 @@ class AuthViewModel(private val repository: AuthRepository) : ViewModel() {
     }
 
     fun backToEmail() {
+        actionJob?.cancel()
+        actionJob = null
         mutableState.update {
-            it.copy(phase = AuthPhase.Email, code = "", notice = null, errorMessage = null)
+            it.copy(phase = AuthPhase.Email, code = "", notice = null, errorMessage = null, isLoading = false)
         }
     }
 
@@ -170,15 +180,20 @@ class AuthViewModel(private val repository: AuthRepository) : ViewModel() {
     }
 
     private fun launchAction(action: suspend () -> Unit) {
-        if (state.value.isLoading) return
-        viewModelScope.launch {
+        if (actionJob?.isActive == true) return
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
             mutableState.update { it.copy(isLoading = true, errorMessage = null) }
             try {
                 action()
             } finally {
-                mutableState.update { it.copy(isLoading = false) }
+                if (actionJob == coroutineContext[Job]) {
+                    actionJob = null
+                    mutableState.update { it.copy(isLoading = false) }
+                }
             }
         }
+        actionJob = job
+        job.start()
     }
 
     companion object {

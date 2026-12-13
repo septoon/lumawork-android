@@ -85,6 +85,7 @@ data class FuelSnapshot(
     val updatedAtEpochMillis: Long? = null,
     val fuelTypes: List<String> = emptyList(),
     val pendingMileageMonths: Set<String> = emptySet(),
+    val effectiveFuelRates: Map<String, Double> = emptyMap(),
 )
 
 data class FuelSummaryMonth(
@@ -113,8 +114,9 @@ data class FuelSummaryMonth(
     val monthCarryoverDebtLiters: Double = monthCarryoverDebtRub / FuelSummaryCalculator.APPROXIMATE_FUEL_PRICE,
     val projectedDebtDeductionFromCarryover: Double = compensation - paidCompensation - projectedPayout,
     val isCompensationClosed: Boolean = effectiveAppliedCompensation >= compensation && compensation > 0,
+    val hasFuelNorm: Boolean = true,
 ) {
-    val diffLabel: String get() = fuelDiff.diffLabel()
+    val diffLabel: String get() = if (hasFuelNorm) fuelDiff.diffLabel() else "—"
 }
 
 data class FuelSummaryTotals(
@@ -135,9 +137,10 @@ data class FuelSummaryTotals(
     val hasEstimatedDebtDeductionAmount: Boolean = false,
     val hasEstimatedDebtDeductionLiters: Boolean = false,
     val carryoverDebtLiters: Double = carryoverDebtRub / FuelSummaryCalculator.APPROXIMATE_FUEL_PRICE,
+    val hasFuelNorm: Boolean = true,
 ) {
-    val diffLabel: String get() = fuelDiff.diffLabel()
-    val adjustedDiffLabel: String get() = adjustedFuelDiff.diffLabel()
+    val diffLabel: String get() = if (hasFuelNorm) fuelDiff.diffLabel() else "—"
+    val adjustedDiffLabel: String get() = if (hasFuelNorm) adjustedFuelDiff.diffLabel() else "—"
 }
 
 data class FuelSummary(
@@ -148,12 +151,9 @@ data class FuelSummary(
 )
 
 object FuelSummaryCalculator {
-    const val FUEL_CONSUMPTION_RATE = 9.4
-    const val FUEL_CONSUMPTION_RATE_INCREASE = 0.07
     const val APPROXIMATE_FUEL_PRICE = 76.0
-    private val rateIncreaseDates = setOf("2025-12-31", "2026-01-31", "2026-02-28", "2026-03-31")
 
-    fun build(records: List<FuelRecord>): FuelSummary {
+    fun build(records: List<FuelRecord>, effectiveFuelRates: Map<String, Double> = emptyMap()): FuelSummary {
         if (records.isEmpty()) return FuelSummary()
         val fuelRecords = records.filter { it.recordType == FuelRecordType.Fuel }
         val adjustments = records.filter { it.recordType == FuelRecordType.Adjustment }
@@ -166,7 +166,7 @@ object FuelSummaryCalculator {
             val mileage = record.mileage ?: 0.0
             month.mileage += mileage
             month.liters += record.liters ?: 0.0
-            month.norm += if (mileage > 0) mileage * (record.fuelConsumptionRate ?: fuelRate(record.date)) / 100 else 0.0
+            month.norm += if (mileage > 0) mileage * (effectiveFuelRates[key] ?: 0.0) / 100 else 0.0
             month.cost += record.fuelCost ?: 0.0
         }
         adjustments.forEach { record -> monthly.getOrPut(record.resolvedMonthKey) { MutableFuelMonth(record.resolvedMonthKey.monthLabel()) } }
@@ -185,7 +185,8 @@ object FuelSummaryCalculator {
             val debtAmount = debt.sumOf(::debtAmount)
             val debtLiters = debt.sumOf(::debtLiters)
             val carryover = debt.mapNotNull(FuelRecord::carryoverDebtRub).lastOrNull() ?: 0.0
-            val diff = month.norm - month.liters
+            val rate = effectiveFuelRates[key]
+            val diff = roundedLiters(month.norm - month.liters)
             val compensation = month.mileage * 5
             val effectiveApplied = paid + debtAmount
             val projectedDeduction = if (debtAmount > 0) debtAmount
@@ -205,7 +206,8 @@ object FuelSummaryCalculator {
                 fuelNorm = month.norm,
                 fuelCost = month.cost,
                 fuelDiff = diff,
-                approvedRate = if (month.mileage > 0) month.norm / month.mileage * 100 else 0.0,
+                approvedRate = rate ?: 0.0,
+                hasFuelNorm = rate != null || (month.mileage == 0.0 && month.liters == 0.0),
                 compensation = compensation,
                 paidCompensation = paid,
                 effectiveDebtDeductionAmount = debtAmount,
@@ -229,8 +231,10 @@ object FuelSummaryCalculator {
         val norm = result.sumOf(FuelSummaryMonth::fuelNorm)
         val liters = result.sumOf(FuelSummaryMonth::totalLiters)
         val rawDiff = norm - liters
-        val adjustedDiff = rawDiff + totalDebtLiters
+        val adjustedDiff = roundedLiters(rawDiff + totalDebtLiters)
+        val hasFuelNorm = result.all(FuelSummaryMonth::hasFuelNorm)
         val explanation = when {
+            !hasFuelNorm -> "Норма топлива для периода недоступна."
             adjustedDiff < 0 -> "Перерасход топлива ${formatNumber(-adjustedDiff)} л (с учётом вычетов долга)."
             adjustedDiff > 0 -> "Остаток по норме ${formatNumber(adjustedDiff)} л (с учётом вычетов долга)."
             else -> "Расход соответствует норме."
@@ -249,8 +253,9 @@ object FuelSummaryCalculator {
                 effectiveDebtDeductionLiters = totalDebtLiters,
                 carryoverDebtRub = carryover,
                 netCompensation = totalCompensation - totalPaid - totalDebtAmount,
-                fuelDiff = rawDiff,
+                fuelDiff = roundedLiters(rawDiff),
                 adjustedFuelDiff = adjustedDiff,
+                hasFuelNorm = hasFuelNorm,
                 totalDebtDeductionAmount = adjustments.filter { it.adjustmentKind == FuelAdjustmentKind.DebtDeduction }.sumOf { it.amount ?: 0.0 },
                 totalDebtDeductionLiters = adjustments.filter { it.adjustmentKind == FuelAdjustmentKind.DebtDeduction }.sumOf { it.liters ?: 0.0 },
                 hasEstimatedDebtDeductionAmount = adjustments.any { it.adjustmentKind == FuelAdjustmentKind.DebtDeduction && it.amount == null && it.liters != null },
@@ -265,9 +270,8 @@ object FuelSummaryCalculator {
     fun months(summary: FuelSummary, year: String?): List<FuelSummaryMonth> = summary.monthly
         .filter { year == null || it.key.startsWith(year) }.asReversed()
 
-    private fun fuelRate(date: String): Double = if (date.trim() in rateIncreaseDates) {
-        FUEL_CONSUMPTION_RATE * (1 + FUEL_CONSUMPTION_RATE_INCREASE)
-    } else FUEL_CONSUMPTION_RATE
+    fun roundedLiters(value: Double): Double =
+        java.math.BigDecimal.valueOf(value).setScale(1, java.math.RoundingMode.HALF_UP).toDouble()
 
     private fun debtAmount(record: FuelRecord): Double = record.amount ?: (record.liters ?: 0.0) * APPROXIMATE_FUEL_PRICE
     private fun debtLiters(record: FuelRecord): Double = record.liters ?: (record.amount ?: 0.0) / APPROXIMATE_FUEL_PRICE

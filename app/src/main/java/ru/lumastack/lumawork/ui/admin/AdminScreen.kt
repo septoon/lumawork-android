@@ -569,6 +569,9 @@ private fun AdminPermission.title() = when (this) {
     AdminPermission.DeleteImages -> "Удаление изображений"
     AdminPermission.ViewFeedback -> "Просмотр обратной связи"
     AdminPermission.ManageFeedback -> "Управление обратной связью"
+    AdminPermission.ViewNews -> "Просмотр новостей"
+    AdminPermission.EditNews -> "Редактирование новостей"
+    AdminPermission.PublishNews -> "Публикация новостей"
 }
 private fun readAdminUri(context:Context,uri:Uri,maxBytes:Int):Pair<String,ByteArray>?{val name=context.contentResolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use{if(it.moveToFirst())it.getString(0)else null}?:"file";context.contentResolver.openAssetFileDescriptor(uri,"r")?.use{if(it.length>maxBytes)return null};val data=context.contentResolver.openInputStream(uri)?.use{input->val output=ByteArrayOutputStream();val buffer=ByteArray(32*1024);var total=0;while(true){val count=input.read(buffer);if(count<0)break;total+=count;if(total>maxBytes)return null;output.write(buffer,0,count)};output.toByteArray()}?:return null;return name to data}
 private fun shareAdminFile(context:Context,file:File,mime:String){val uri=FileProvider.getUriForFile(context,"${context.packageName}.files",file);context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply{type=mime;putExtra(Intent.EXTRA_STREAM,uri);addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)},"Сохранить шаблон"))}

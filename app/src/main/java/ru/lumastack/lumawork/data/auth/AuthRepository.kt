@@ -8,6 +8,8 @@ import ru.lumastack.lumawork.domain.model.AppUser
 import ru.lumastack.lumawork.domain.model.UserProfile
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -19,11 +21,14 @@ class AuthRepository(
     private val sessionStore: SessionStore,
     private val emailStore: RememberedEmailStore,
     private val forgetSimpleOneAccount: (String) -> Unit = {},
+    private val clearSimpleOneSession: (String) -> Unit = {},
 ) {
     private val mutableSession = MutableStateFlow(sessionStore.read())
     val sessionChanges = mutableSession.asStateFlow()
     val session: AppSession? get() = mutableSession.value
     private val userUpdateMutex = Mutex()
+    private val sessionLock = Any()
+    private var sessionGeneration = 0L
 
     val rememberedEmail: String
         get() = session?.user?.email ?: emailStore.read()
@@ -38,7 +43,14 @@ class AuthRepository(
     suspend fun verifyCode(rawEmail: String, rawCode: String): AppSession {
         val email = normalizeEmail(rawEmail)
         val code = rawCode.trim()
-        return api.verifyCode(email, code).also(::saveSession)
+        val generation = synchronized(sessionLock) { ++sessionGeneration }
+        val verified = api.verifyCode(email, code)
+        currentCoroutineContext().ensureActive()
+        synchronized(sessionLock) {
+            if (sessionGeneration != generation) throw CancellationException("App session changed")
+            saveSession(verified)
+        }
+        return verified
     }
 
     suspend fun restoreSession(): RestoreResult = userUpdateMutex.withLock {
@@ -120,16 +132,20 @@ class AuthRepository(
 
     suspend fun logout() {
         val token = session?.token
-        if (token != null) runCatching { api.logout(token) }
         clearSession()
+        if (token != null) runCatching { api.logout(token) }
     }
 
-    fun clearSession() {
-        sessionStore.clear()
+    fun clearSession() = synchronized(sessionLock) {
+        sessionGeneration++
+        val previousOwner = session?.user?.id
         mutableSession.value = null
+        previousOwner?.let(clearSimpleOneSession)
+        sessionStore.clear()
     }
 
     private fun saveSession(value: AppSession) {
+        session?.user?.id?.takeIf { it != value.user.id }?.let(clearSimpleOneSession)
         sessionStore.save(value)
         emailStore.save(value.user.email)
         mutableSession.value = value

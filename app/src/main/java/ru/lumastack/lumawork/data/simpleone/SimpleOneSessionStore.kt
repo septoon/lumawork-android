@@ -14,6 +14,8 @@ data class StoredSimpleOneSession(
     val ownerUserId: String,
     val authKey: String,
     val username: String,
+    val simpleOneUserId: String? = null,
+    val generation: String = "",
 )
 
 interface SimpleOneSessionStore {

@@ -23,6 +23,7 @@ import ru.lumastack.lumawork.domain.simpleone.ActiveRequestsStatusFilter
 import ru.lumastack.lumawork.domain.simpleone.ClosedSimpleOneArchive
 import ru.lumastack.lumawork.domain.simpleone.SimpleOneRequest
 import ru.lumastack.lumawork.domain.simpleone.SimpleOneSnapshot
+import ru.lumastack.lumawork.domain.simpleone.SimpleOneUser
 import ru.lumastack.lumawork.domain.requests.normalizeHistoryTerminalId
 import ru.lumastack.lumawork.domain.requests.terminalRequestHistory
 import ru.lumastack.lumawork.domain.requests.closedRequestType
@@ -42,6 +43,7 @@ class SimpleOneRepository(
     private val cache: SimpleOneCache,
     private val supplementalCache: SimpleOneSupplementalCache = EmptySimpleOneSupplementalCache,
     val workStatistics: ru.lumastack.lumawork.data.analytics.WorkStatisticsSyncCoordinator? = null,
+    private val isCurrentAppOwner: (String) -> Boolean = { true },
     private val nowEpochMillis: () -> Long = System::currentTimeMillis,
 ) {
     private val sessionMutex = Mutex()
@@ -56,27 +58,57 @@ class SimpleOneRepository(
     fun saveStatusFilter(ownerUserId: String, filter: ActiveRequestsStatusFilter) = sessionStore.saveStatusFilter(ownerUserId, filter)
 
     suspend fun storedSession(ownerUserId: String): StoredSimpleOneSession? = withContext(Dispatchers.IO) {
-        sessionStore.read(ownerUserId)
+        if (isCurrentAppOwner(ownerUserId)) sessionStore.read(ownerUserId) else null
     }
 
     suspend fun rememberedUsername(ownerUserId: String): String = withContext(Dispatchers.IO) {
         sessionStore.readUsername(ownerUserId)
     }
 
+    private suspend fun readSnapshot(session: StoredSimpleOneSession): SimpleOneSnapshot? {
+        val fingerprint = simpleOneSessionFingerprint(session)
+        val legacy = if (session.simpleOneUserId == null) {
+            cache.read(session.ownerUserId)?.takeIf { it.sessionFingerprint == fingerprint }
+        } else null
+        val userId = session.simpleOneUserId ?: legacy?.currentUser?.sysId?.takeIf(String::isNotBlank) ?: return null
+        return cache.read(simpleOneOwnerScope(session.ownerUserId, userId))
+            ?.takeIf { it.currentUser?.sysId == userId }
+            ?.copy(sessionFingerprint = fingerprint)
+            ?: legacy
+    }
+
     suspend fun readSnapshot(ownerUserId: String): SimpleOneSnapshot? {
         val session = storedSession(ownerUserId) ?: return null
-        return cache.read(ownerUserId)?.takeIf { it.sessionFingerprint == simpleOneSessionFingerprint(session) }
+        val snapshot = readSnapshot(session)
+        return withCurrentSession(ownerUserId, session) { snapshot }
+    }
+
+    private suspend fun currentUser(session: StoredSimpleOneSession, cached: SimpleOneSnapshot? = null): SimpleOneUser {
+        val fingerprint = simpleOneSessionFingerprint(session)
+        val previous = cached?.takeIf { it.sessionFingerprint == fingerprint } ?: readSnapshot(session)
+        val user = previous?.currentUser ?: api.currentUser(session.authKey)
+        if (user.sysId.isBlank() || session.simpleOneUserId?.let { it != user.sysId } == true) {
+            throw SimpleOneFailure.Unauthorized
+        }
+        if (previous?.currentUser == null || session.simpleOneUserId == null && confirmedUserId(session) == null) {
+            withCurrentSession(session.ownerUserId, session) {
+                val snapshot = SimpleOneSnapshot(currentUser = user, sessionFingerprint = fingerprint)
+                cache.save(simpleOneOwnerScope(session.ownerUserId, user.sysId), snapshot)
+                // Legacy credentials still use this fingerprinted entry to find the scoped cache.
+                if (session.simpleOneUserId == null) cache.save(session.ownerUserId, snapshot)
+            }
+        }
+        return user
     }
 
     /** Resolves identity for Coordination without fetching active or closed request lists. */
     suspend fun resolveCurrentUser(ownerUserId: String): SimpleOneSnapshot {
         val session = storedSession(ownerUserId) ?: throw SimpleOneFailure.MissingCredentials
         try {
-            val user = api.currentUser(session.authKey)
+            val user = currentUser(session)
+            val previous = readSnapshot(session)
             return withCurrentSession(ownerUserId, session) {
-                val previous = cache.read(ownerUserId)?.takeIf { it.sessionFingerprint == simpleOneSessionFingerprint(session) }
                 (previous ?: SimpleOneSnapshot()).copy(currentUser = user, sessionFingerprint = simpleOneSessionFingerprint(session))
-                    .also { cache.save(ownerUserId, it) }
             }
         } catch (error: SimpleOneFailure.Unauthorized) {
             sessionMutex.withLock { if (storedSession(ownerUserId) == session) withContext(Dispatchers.IO) { sessionStore.clear(ownerUserId) } }
@@ -84,8 +116,20 @@ class SimpleOneRepository(
         }
     }
 
-    suspend fun readClosedArchive(ownerUserId: String): ClosedSimpleOneArchive? =
-        supplementalCache.readClosedArchive(ownerUserId)
+    private suspend fun confirmedUserId(session: StoredSimpleOneSession): String? =
+        session.simpleOneUserId?.takeIf(String::isNotBlank)
+            ?: readSnapshot(session)?.currentUser?.sysId?.takeIf(String::isNotBlank)
+
+    private suspend fun readOwnedArchive(ownerUserId: String, userId: String): ClosedSimpleOneArchive? =
+        supplementalCache.readClosedArchive(simpleOneOwnerScope(ownerUserId, userId))
+            ?.takeIf { it.syncUserId == userId }
+
+    suspend fun readClosedArchive(ownerUserId: String): ClosedSimpleOneArchive? {
+        val session = storedSession(ownerUserId) ?: return null
+        val userId = confirmedUserId(session) ?: return null
+        val archive = readOwnedArchive(ownerUserId, userId)
+        return withCurrentSession(ownerUserId, session) { archive }
+    }
 
     suspend fun signIn(
         ownerUserId: String,
@@ -99,12 +143,23 @@ class SimpleOneRepository(
 
     /** Initial archive login never starts an active-list request. */
     suspend fun authenticate(ownerUserId: String, username: String, password: String) {
-        val generation = sessionMutex.withLock { generations[ownerUserId] ?: 0L }
+        val generation = sessionMutex.withLock {
+            if (!isCurrentAppOwner(ownerUserId)) throw SimpleOneFailure.MissingCredentials
+            ((generations[ownerUserId] ?: 0L) + 1).also { generations[ownerUserId] = it }
+        }
         val authKey = api.login(username.trim(), password.trim())
+        val user = api.currentUser(authKey)
+        if (user.sysId.isBlank()) throw SimpleOneFailure.InvalidResponse
+        val session = StoredSimpleOneSession(ownerUserId, authKey, username.trim(), user.sysId, java.util.UUID.randomUUID().toString())
         sessionMutex.withLock {
             currentCoroutineContext().ensureActive()
-            if ((generations[ownerUserId] ?: 0L) != generation) throw CancellationException("SimpleOne session changed")
-            withContext(Dispatchers.IO) { sessionStore.save(StoredSimpleOneSession(ownerUserId, authKey, username.trim())) }
+            if (generations[ownerUserId] != generation || !isCurrentAppOwner(ownerUserId)) {
+                throw CancellationException("SimpleOne session changed")
+            }
+            val owner = simpleOneOwnerScope(ownerUserId, user.sysId)
+            val active = cache.read(owner)?.takeIf { it.currentUser?.sysId == user.sysId } ?: SimpleOneSnapshot()
+            cache.save(owner, active.copy(currentUser = user, sessionFingerprint = simpleOneSessionFingerprint(session)))
+            withContext(Dispatchers.IO) { sessionStore.save(session) }
         }
     }
 
@@ -123,11 +178,12 @@ class SimpleOneRepository(
         val session = storedSession(ownerUserId) ?: throw SimpleOneFailure.MissingCredentials
         try {
             val fingerprint = simpleOneSessionFingerprint(session)
-            val currentUser = cached?.takeIf { it.sessionFingerprint == fingerprint }?.currentUser ?: api.currentUser(session.authKey)
+            val currentUser = currentUser(session, cached)
+            val owner = simpleOneOwnerScope(ownerUserId, currentUser.sysId)
             val listed = api.activeRequests(currentUser.sysId, session.authKey)
             var snapshot = SimpleOneSnapshot(currentUser, listed, nowEpochMillis(), fingerprint)
             // Persist and publish the useful list before any detail request can delay it.
-            withCurrentSession(ownerUserId, session) { cache.save(ownerUserId, snapshot) }
+            withCurrentSession(ownerUserId, session) { cache.save(owner, snapshot) }
             val pending = listed.mapTo(mutableSetOf()) { it.id }
             withCurrentSession(ownerUserId, session) { onSnapshot(snapshot, pending.toSet()) }
             coroutineScope {
@@ -138,7 +194,10 @@ class SimpleOneRepository(
                 val workers = List(minOf(4, listed.size)) {
                     launch {
                         for ((index, request) in queue) {
-                            val detailed = try { requestDetails(ownerUserId, request) }
+                            val detailed = try {
+                                withCurrentSession(ownerUserId, session) { Unit }
+                                requestDetails(ownerUserId, request, expectedSession = session)
+                            }
                             catch (error: CancellationException) {
                                 // A cancelled child launch does not fail coroutineScope by itself.
                                 // Wake the collector rather than leaving an expected item missing.
@@ -163,7 +222,7 @@ class SimpleOneRepository(
                     workers.forEach { it.join() }
                 } finally { completed.cancel(); queue.cancel() }
             }
-            withCurrentSession(ownerUserId, session) { cache.save(ownerUserId, snapshot) }
+            withCurrentSession(ownerUserId, session) { cache.save(owner, snapshot) }
             snapshot
         } catch (error: SimpleOneFailure.Unauthorized) {
             sessionMutex.withLock {
@@ -190,15 +249,15 @@ class SimpleOneRepository(
             if (expectedSessionFingerprint != null && fingerprint != expectedSessionFingerprint) {
                 throw CancellationException("SimpleOne session changed before ranking baseline")
             }
-            val currentUser = cachedSnapshot?.takeIf { it.sessionFingerprint == fingerprint }?.currentUser ?: api.currentUser(session.authKey)
-            val previous = supplementalCache.readClosedArchive(ownerUserId)
+            val currentUser = currentUser(session, cachedSnapshot)
+            val archiveOwner = simpleOneOwnerScope(ownerUserId, currentUser.sysId)
+            val previous = readOwnedArchive(ownerUserId, currentUser.sysId)
             val hasScopeCursor = when (scope) {
                 ClosedRequestsSyncScope.Monthly -> previous?.monthlyCursor != null || previous?.wideCursor != null
                 ClosedRequestsSyncScope.All -> previous?.wideCursor != null
             }
             val hasCompletedBaseline = hasScopeCursor || previous?.lastWideSyncAtEpochMillis != null
-            val canUseDelta = !forceAuthoritativeBaseline && previous?.isReady == true && hasCompletedBaseline &&
-                (previous.syncUserId == null || previous.syncUserId == currentUser.sysId)
+            val canUseDelta = !forceAuthoritativeBaseline && previous?.isReady == true && hasCompletedBaseline
             statisticsPass = workStatistics?.begin(ownerUserId, currentUser.sysId, fingerprint,
                 allowBaseline = allowRankingBaseline || !canUseDelta)
             if (canUseDelta && statisticsPass?.forceBaseline != true) {
@@ -251,7 +310,7 @@ class SimpleOneRepository(
                     .copy(monthlyCursor = heads[0], wideCursor = heads[1])
             } }
             val records = withContext(Dispatchers.Default) {
-                val existing = previous?.takeIf { it.syncUserId == null || it.syncUserId == currentUser.sysId }?.requests.orEmpty()
+                val existing = previous?.requests.orEmpty()
                 val merged = existing.associateBy { it.number }.toMutableMap()
                 completed.forEach { record ->
                     val old = merged[record.number]
@@ -267,12 +326,12 @@ class SimpleOneRepository(
                 syncUpdatedAt = heads[1]?.updatedAt, syncUserId = currentUser.sysId,
                 monthlyCursor = heads[0], wideCursor = heads[1], syncRevision = 1,
                 lastWideSyncAtEpochMillis = nowEpochMillis())
-            supplementalCache.saveClosedArchive(ownerUserId, archive) { commit -> withCurrentSession(ownerUserId, session, commit) }
+            supplementalCache.saveClosedArchive(archiveOwner, archive) { commit -> withCurrentSession(ownerUserId, session, commit) }
             if (statisticsPass != null && sourceIndex != null) withCurrentSession(ownerUserId, session) {
                 workStatistics!!.commit(statisticsPass, sourceIndex, true)
             }
             android.util.Log.i("SimpleOneSync", "baseline saved=${archive.requests.size} monthly=${archive.monthlyCursor != null} wide=${archive.wideCursor != null}")
-            archive
+            withCurrentSession(ownerUserId, session) { archive }
         } catch (error: SimpleOneFailure.Unauthorized) {
             sessionMutex.withLock {
                 if (storedSession(ownerUserId) == session) withContext(Dispatchers.IO) { sessionStore.clear(ownerUserId) }
@@ -293,6 +352,7 @@ class SimpleOneRepository(
         onArchiveUpdated: suspend (ClosedSimpleOneArchive) -> Unit,
         statisticsPass: ru.lumastack.lumawork.data.analytics.WorkStatisticsPass?,
     ): ClosedSimpleOneArchive {
+        val archiveOwner = simpleOneOwnerScope(owner, userId)
         onProgress(if (scope == ClosedRequestsSyncScope.Monthly) "Проверяю текущий и прошлый месяцы…" else "Проверяю изменения архива…")
         val (knownVersions, recoveryCursor) = withContext(Dispatchers.Default) {
             val numbers = previous.requests.map { it.number }.toSet()
@@ -317,7 +377,7 @@ class SimpleOneRepository(
                 val updated = mergeClosedChanges(checkpoint, pending.values.toList()).copy(
                     updatedAtEpochMillis = nowEpochMillis(), hasPendingSync = true)
                 // A checkpoint never advances the cursor or publishes a partial statistics index.
-                supplementalCache.saveClosedArchive(owner, updated) { commit -> withCurrentSession(owner, session, commit) }
+                supplementalCache.saveClosedArchive(archiveOwner, updated) { commit -> withCurrentSession(owner, session, commit) }
                 withCurrentSession(owner, session) { onArchiveUpdated(updated) }
                 checkpoint = updated
                 pending.clear()
@@ -339,12 +399,12 @@ class SimpleOneRepository(
             syncUpdatedAt = if (scope == ClosedRequestsSyncScope.All) batch.cursor?.updatedAt ?: previous.syncUpdatedAt else previous.syncUpdatedAt,
             lastWideSyncAtEpochMillis = if (scope == ClosedRequestsSyncScope.All) nowEpochMillis() else previous.lastWideSyncAtEpochMillis)
 
-        supplementalCache.saveClosedArchive(owner, archive) { commit -> withCurrentSession(owner, session, commit) }
+        supplementalCache.saveClosedArchive(archiveOwner, archive) { commit -> withCurrentSession(owner, session, commit) }
         if (statisticsPass != null && sourceIndex != null) withCurrentSession(owner, session) {
             workStatistics!!.commit(statisticsPass, sourceIndex, scope == ClosedRequestsSyncScope.All)
         }
         android.util.Log.i("SimpleOneSync", "sync scope=$scope changes=${batch.changes.size} saved=${archive.requests.size}")
-        return archive
+        return withCurrentSession(owner, session) { archive }
     }
 
     private suspend fun mergeClosedChanges(archive: ClosedSimpleOneArchive, changes: List<ClosedRequestsSyncChange>): ClosedSimpleOneArchive =
@@ -425,29 +485,49 @@ class SimpleOneRepository(
         return records.map { completed[it.id] ?: it }
     }
 
-    suspend fun importClosedArchive(ownerUserId: String, bytes: ByteArray): ClosedSimpleOneArchive = archiveMutex.withLock {
-        val imported = withContext(Dispatchers.Default) { SimpleOneXlsxParser.parse(bytes) }
-        val existing = supplementalCache.readClosedArchive(ownerUserId)?.requests.orEmpty()
-        val records = (existing + imported).associateBy { it.number.ifBlank { it.id } }.values.toList()
-        ClosedSimpleOneArchive(records, nowEpochMillis(), true, ClosedArchiveSource.Xlsx, 2).also {
-            currentCoroutineContext().ensureActive()
-            supplementalCache.saveClosedArchive(ownerUserId, it)
+    private suspend fun requireArchiveUser(session: StoredSimpleOneSession): String =
+        confirmedUserId(session) ?: throw SimpleOneFailure.MissingCredentials
+
+    suspend fun importClosedArchive(ownerUserId: String, bytes: ByteArray): ClosedSimpleOneArchive {
+        val session = storedSession(ownerUserId) ?: throw SimpleOneFailure.MissingCredentials
+        val userId = requireArchiveUser(session)
+        return archiveMutex.withLock {
+            val imported = withContext(Dispatchers.Default) { SimpleOneXlsxParser.parse(bytes) }
+            val existing = readOwnedArchive(ownerUserId, userId)?.requests.orEmpty()
+            val records = (existing + imported).associateBy { it.number.ifBlank { it.id } }.values.toList()
+            val archive = ClosedSimpleOneArchive(records, nowEpochMillis(), true, ClosedArchiveSource.Xlsx, 2, syncUserId = userId)
+            supplementalCache.saveClosedArchive(simpleOneOwnerScope(ownerUserId, userId), archive) { commit ->
+                withCurrentSession(ownerUserId, session, commit)
+            }
+            withCurrentSession(ownerUserId, session) { archive }
         }
     }
 
-    suspend fun exportClosedArchive(ownerUserId: String): ByteArray {
-        val records = supplementalCache.readClosedArchive(ownerUserId)?.requests.orEmpty()
-        return withContext(Dispatchers.Default) { ClosedRequestsXlsxExport.create(records) }
+    suspend fun exportClosedArchive(ownerUserId: String): ByteArray =
+        exportClosedArchive(ownerUserId) { it }
+
+    suspend fun <T> exportClosedArchive(ownerUserId: String, write: suspend (ByteArray) -> T): T {
+        val session = storedSession(ownerUserId) ?: throw SimpleOneFailure.MissingCredentials
+        val userId = requireArchiveUser(session)
+        val records = readOwnedArchive(ownerUserId, userId)?.requests.orEmpty()
+        val bytes = withContext(Dispatchers.Default) { ClosedRequestsXlsxExport.create(records) }
+        return withCurrentSession(ownerUserId, session) { write(bytes) }
     }
 
     /** Device-local cleanup. This never calls the SimpleOne API. */
-    suspend fun cleanupClosedArchive(ownerUserId: String, shouldRemove: (SimpleOneRequest) -> Boolean): ClosedSimpleOneArchive =
-        archiveMutex.withLock {
-            val archive = supplementalCache.readClosedArchive(ownerUserId) ?: ClosedSimpleOneArchive(isComplete = true, queryRevision = 2)
+    suspend fun cleanupClosedArchive(ownerUserId: String, shouldRemove: (SimpleOneRequest) -> Boolean): ClosedSimpleOneArchive {
+        val session = storedSession(ownerUserId) ?: throw SimpleOneFailure.MissingCredentials
+        val userId = requireArchiveUser(session)
+        return archiveMutex.withLock {
+            val archive = readOwnedArchive(ownerUserId, userId)
+                ?: ClosedSimpleOneArchive(isComplete = true, queryRevision = 2, syncUserId = userId)
             val updated = withContext(Dispatchers.Default) { archive.copy(requests = archive.requests.filterNot(shouldRemove)) }
-            supplementalCache.saveClosedArchive(ownerUserId, updated)
-            updated
+            supplementalCache.saveClosedArchive(simpleOneOwnerScope(ownerUserId, userId), updated) { commit ->
+                withCurrentSession(ownerUserId, session, commit)
+            }
+            withCurrentSession(ownerUserId, session) { updated }
         }
+    }
 
     suspend fun warehouseRequests(ownerUserId: String, terminalId: String): List<SimpleOneRequest> {
         val session = storedSession(ownerUserId) ?: throw SimpleOneFailure.MissingCredentials
@@ -467,10 +547,9 @@ class SimpleOneRepository(
     suspend fun cachedTerminalHistory(ownerUserId: String, terminalId: String): List<SimpleOneRequest>? {
         val terminal = normalizeHistoryTerminalId(terminalId).takeIf(String::isNotEmpty) ?: return null
         val session = storedSession(ownerUserId) ?: return null
-        return withCurrentSession(ownerUserId, session) {
-            supplementalCache.readClosedArchive(historyCacheScope(session, terminal))?.requests
-                ?.let { terminalRequestHistory(it, terminal) }
-        }
+        val records = supplementalCache.readClosedArchive(historyCacheScope(session, terminal))?.requests
+            ?.let { terminalRequestHistory(it, terminal) }
+        return withCurrentSession(ownerUserId, session) { records }
     }
 
     suspend fun terminalHistory(ownerUserId: String, terminalId: String): List<SimpleOneRequest> {
@@ -489,14 +568,18 @@ class SimpleOneRepository(
         }
     }
 
-    private fun historyCacheScope(session: StoredSimpleOneSession, terminalId: String): String =
-        "${session.ownerUserId}|terminal-history-v2|${simpleOneSessionFingerprint(session)}|$terminalId"
+    private suspend fun detailCacheScope(session: StoredSimpleOneSession): String =
+        confirmedUserId(session)?.let { simpleOneOwnerScope(session.ownerUserId, it) }
+            ?: "simpleone-session:${simpleOneSessionFingerprint(session)}"
+
+    private suspend fun historyCacheScope(session: StoredSimpleOneSession, terminalId: String): String =
+        "${detailCacheScope(session)}|terminal-history-v3|$terminalId"
 
     /** Optional card enrichment from local storage only; navigation must never start HTTP. */
     suspend fun cachedRequestDetails(ownerUserId: String, request: SimpleOneRequest): SimpleOneRequest? {
         val session = storedSession(ownerUserId) ?: return null
         val fingerprint = simpleOneSessionFingerprint(session)
-        val entry = supplementalCache.readDetail(ownerUserId, request.id)
+        val entry = supplementalCache.readDetail(detailCacheScope(session), request.id)
             ?.takeIf { it.matches(request, fingerprint, false) } ?: return null
         return withCurrentSession(ownerUserId, session) { entry.request.mergeMissing(request).copy(source = request.source) }
     }
@@ -509,12 +592,16 @@ class SimpleOneRepository(
             (request.multicardState.isBlank() || this.request.multicardState == request.multicardState) &&
             this.request.deadline == request.deadline
 
-    suspend fun requestDetails(ownerUserId: String, request: SimpleOneRequest, force: Boolean = false, requiresCurrentVersion: Boolean = false): SimpleOneRequest {
-        val session = storedSession(ownerUserId)
-            ?: if (requiresCurrentVersion) throw SimpleOneFailure.MissingCredentials else return request
+    suspend fun requestDetails(
+        ownerUserId: String, request: SimpleOneRequest, force: Boolean = false,
+        requiresCurrentVersion: Boolean = false, expectedSession: StoredSimpleOneSession? = null,
+    ): SimpleOneRequest {
+        val session = storedSession(ownerUserId) ?: throw SimpleOneFailure.MissingCredentials
+        if (expectedSession != null && session != expectedSession) throw CancellationException("SimpleOne session changed")
         val fingerprint = simpleOneSessionFingerprint(session)
+        val owner = detailCacheScope(session)
         val task = detailMutex.withLock {
-            val stored = supplementalCache.readDetail(ownerUserId, request.id)
+            val stored = supplementalCache.readDetail(owner, request.id)
             val cached = stored?.takeIf { it.matches(request, fingerprint, requiresCurrentVersion) }
             if (!force && cached != null && nowEpochMillis() - cached.cachedAtEpochMillis in 0 until DETAIL_CACHE_LIFETIME_MILLIS) {
                 return withCurrentSession(ownerUserId, session) { cached.request.mergeMissing(request).copy(source = request.source) }
@@ -527,7 +614,7 @@ class SimpleOneRepository(
                 try {
                     val detailed = api.requestDetails(request, session.authKey).mergeMissing(request)
                     if (detailed.id != request.id || detailed.number != request.number) throw SimpleOneFailure.InvalidResponse
-                    supplementalCache.saveDetail(ownerUserId, SimpleOneDetailCacheEntry(detailed, nowEpochMillis(), fingerprint)) {
+                    supplementalCache.saveDetail(owner, SimpleOneDetailCacheEntry(detailed, nowEpochMillis(), fingerprint)) {
                         commit -> withCurrentSession(ownerUserId, session, commit)
                     }
                     detailed
@@ -565,8 +652,12 @@ class SimpleOneRepository(
     }
 }
 
+internal fun simpleOneOwnerScope(ownerUserId: String, simpleOneUserId: String): String =
+    "simpleone-owner-v1:${ownerUserId.length}:$ownerUserId$simpleOneUserId"
+
 internal fun simpleOneSessionFingerprint(session: StoredSimpleOneSession): String = java.security.MessageDigest.getInstance("SHA-256")
-    .digest("${session.ownerUserId.length}:${session.ownerUserId}${session.authKey}".toByteArray()).joinToString("") { "%02x".format(it) }
+    .digest((if (session.generation.isEmpty()) "${session.ownerUserId.length}:${session.ownerUserId}${session.authKey}"
+        else "${session.generation}:${session.ownerUserId.length}:${session.ownerUserId}${session.authKey}").toByteArray()).joinToString("") { "%02x".format(it) }
 
 internal fun closedSyncTimestamp(value: String): String? {
     if (!value.matches(Regex("\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}"))) return null

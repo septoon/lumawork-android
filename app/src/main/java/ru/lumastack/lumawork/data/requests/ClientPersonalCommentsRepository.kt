@@ -30,6 +30,7 @@ class ClientPersonalCommentsRepository(
     private val cache: ClientPersonalCommentsCache,
     private val now: () -> Long = System::currentTimeMillis,
     private val sessionScope: CoroutineScope? = null,
+    private val cacheOwner: String? = session.user.id,
 ) {
     private val mutableSnapshot = MutableStateFlow(ClientPersonalCommentsSnapshot())
     val snapshot = mutableSnapshot.asStateFlow()
@@ -57,7 +58,7 @@ class ClientPersonalCommentsRepository(
 
     suspend fun hydrate() = storage.withLock {
         if (!hydrated) {
-            mutableSnapshot.value = cache.read(session.user.id)
+            mutableSnapshot.value = cacheOwner?.let { cache.read(it) } ?: ClientPersonalCommentsSnapshot()
             hydrated = true
         }
     }
@@ -84,6 +85,7 @@ class ClientPersonalCommentsRepository(
     }
 
     private suspend fun refreshNow(offline: () -> Boolean, force: Boolean) {
+        if (cacheOwner == null) return
         hydrate()
         if (offline()) return
         val (task, owner) = refreshes.withLock {
@@ -117,10 +119,11 @@ class ClientPersonalCommentsRepository(
     }
 
     suspend fun persistDraft(draft: ClientPersonalCommentDraft) {
+        val owner = cacheOwner ?: return
         hydrate()
         draftWrites.withLock {
             storage.withLock { mutableSnapshot.value = mutableSnapshot.value.copy(draft = draft) }
-            cache.writeDraft(session.user.id, draft)
+            cache.writeDraft(owner, draft)
         }
     }
 
@@ -134,7 +137,8 @@ class ClientPersonalCommentsRepository(
         }
 
     private suspend fun persistComments() = commentWrites.withLock {
-        cache.writeComments(session.user.id, mutableSnapshot.value.comments)
+        cacheOwner?.let { cache.writeComments(it, mutableSnapshot.value.comments) }
+        Unit
     }
 
     suspend fun save(draft: ClientPersonalCommentDraft, offline: () -> Boolean) {
@@ -148,7 +152,7 @@ class ClientPersonalCommentsRepository(
     }
 
     private suspend fun saveNow(draft: ClientPersonalCommentDraft, offline: () -> Boolean) = saves.withLock {
-        if (offline()) throw ClientPersonalCommentsFailure.Offline
+        if (offline() || cacheOwner == null) throw ClientPersonalCommentsFailure.Offline
         if (!draft.canSave) throw ClientPersonalCommentsFailure.InvalidDraft
         persistDraft(draft)
         if (offline()) throw ClientPersonalCommentsFailure.Offline
@@ -163,7 +167,7 @@ class ClientPersonalCommentsRepository(
         }
         try {
             persistComments()
-            draftWrites.withLock { cache.writeDraft(session.user.id, null) }
+            draftWrites.withLock { cache.writeDraft(cacheOwner, null) }
         } catch (error: CancellationException) { throw error }
         catch (_: Exception) { mutableError.value = "Комментарий сохранён на сервере. Не удалось обновить кеш устройства." }
     }

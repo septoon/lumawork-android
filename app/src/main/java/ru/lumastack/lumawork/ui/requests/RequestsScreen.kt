@@ -91,8 +91,8 @@ data class RequestsActions(
     val onDismissConnection: () -> Unit = {},
     val onRefreshClosed: () -> Unit = {},
     val onRefreshWholeArchive: () -> Unit = {},
-    val onImportArchive: (ByteArray) -> Unit = {},
-    val onExportArchive: suspend () -> ByteArray = { byteArrayOf() },
+    val onImportArchive: (Long, ByteArray) -> Unit = { _, _ -> },
+    val onExportArchive: suspend (Long, suspend (ByteArray) -> Unit) -> Unit = { _, _ -> },
     val onCleanupArchive: (ru.lumastack.lumawork.domain.requests.ClosedRequestsPeriod?) -> Unit = {},
     val browserAuthKey: suspend () -> String? = { null },
     val onResolveCurrentUser: () -> Unit = {},
@@ -113,7 +113,7 @@ fun RequestsScreen(
         SimpleOneRequestDetailContent(request, widthClass, state.isDetailLoading, state.detailErrorMessage, actions.onCloseRequest)
     },
 ) {
-    val selected = state.selectedRequest
+    val selected = state.selectedRequest.takeIf { state.isAuthorized }
     val listState = rememberLazyGridState()
     val savedLists = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     val showsDetailPane = widthClass == AppWidthClass.Expanded && selected != null
@@ -131,7 +131,7 @@ fun RequestsScreen(
                     actions.onRefreshClosed()
                 }
             }) {
-                ClosedRequestsContent(state.closedArchiveItems, state.searchQuery, actions.onSearchQueryChange,
+                ClosedRequestsContent(state.closedArchiveItems.takeIf { state.isAuthorized }.orEmpty(), state.searchQuery, actions.onSearchQueryChange,
                     state.isClosedLoading || state.isRestoringClosedArchive, state.hasLoadedClosedArchive, state.isOffline, state.isAuthorized,
                     actions.onOpenRequest, onOpenTerminal, personalComment = personalComment, widthClass = listWidthClass)
             }

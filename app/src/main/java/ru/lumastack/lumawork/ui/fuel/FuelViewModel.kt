@@ -41,7 +41,7 @@ data class FuelUiState(
     val editorErrorMessage: String? = null,
     val notice: String? = null,
 ) {
-    val summary: FuelSummary get() = FuelSummaryCalculator.build(currentRecords)
+    val summary: FuelSummary get() = FuelSummaryCalculator.build(currentRecords, snapshot.effectiveFuelRates)
     val years: List<String> get() = (FuelSummaryCalculator.years(summary) + Year.now().toString()).distinct().sortedDescending()
     val visibleMonths get() = FuelSummaryCalculator.months(summary, selectedYear)
     val currentRecords: List<FuelRecord> get() = snapshot.records.filter(FuelArchivePolicy::isCurrent)
@@ -176,7 +176,7 @@ class FuelViewModel(
 
     private fun applySnapshot(snapshot: FuelSnapshot) {
         mutableState.update { current ->
-            val summary = FuelSummaryCalculator.build(snapshot.records.filter(FuelArchivePolicy::isCurrent))
+            val summary = FuelSummaryCalculator.build(snapshot.records.filter(FuelArchivePolicy::isCurrent), snapshot.effectiveFuelRates)
             current.copy(snapshot = snapshot,
                 expandedMonthKey = current.expandedMonthKey?.takeIf { key -> summary.monthly.any { it.key == key } })
         }

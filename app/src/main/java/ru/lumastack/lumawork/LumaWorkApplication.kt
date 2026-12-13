@@ -86,6 +86,7 @@ class AppContainer(private val application: Application) {
         sessionStore = EncryptedSessionStore(application, json),
         emailStore = SharedPreferencesEmailStore(application),
         forgetSimpleOneAccount = { owner -> simpleOneSessionStore.forget(owner) },
+        clearSimpleOneSession = { owner -> simpleOneSessionStore.clear(owner) },
     )
 
     val autoRepository = AutoRepository(
@@ -188,6 +189,7 @@ class AppContainer(private val application: Application) {
         cache = SharedPreferencesSimpleOneCache(application, json),
         supplementalCache = FileSimpleOneSupplementalCache(application, json),
         workStatistics = workStatistics,
+        isCurrentAppOwner = { authRepository.session?.user?.id == it },
     )
 
     val coordinationGroupClosedRepository = ru.lumastack.lumawork.data.coordination.CoordinationGroupClosedRequestsRepository(

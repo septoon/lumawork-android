@@ -7,14 +7,55 @@ import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
+import okhttp3.ResponseBody
+import okhttp3.MediaType
 import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.Buffer
+import okio.Source
+import okio.Timeout
+import okio.buffer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Test
 import ru.lumastack.lumawork.domain.model.UserProfile
 
 class ProfileApiTest {
+    @Test
+    fun `login reads complete response bodies away from the caller thread`() = runBlocking {
+        val caller = Thread.currentThread()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val response = if (request.url.encodedPath.endsWith("verify-code")) {
+                """{"token":"fixture","user":{"id":"1","email":"user@example.test","role":"user"}}"""
+            } else "{}"
+            val chunks = response.chunked(4).iterator()
+            val source = object : Source {
+                override fun read(sink: Buffer, byteCount: Long): Long {
+                    check(Thread.currentThread() != caller) { "Reading the response blocks the UI caller" }
+                    if (!chunks.hasNext()) return -1
+                    val chunk = chunks.next().encodeToByteArray()
+                    sink.write(chunk)
+                    return chunk.size.toLong()
+                }
+
+                override fun timeout() = Timeout.NONE
+                override fun close() = Unit
+            }.buffer()
+            val body = object : ResponseBody() {
+                override fun contentType(): MediaType? = null
+                override fun contentLength(): Long = response.length.toLong()
+                override fun source() = source
+            }
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                .code(200).message("OK").body(body).build()
+        }.build()
+        val api = OkHttpAuthApi("https://api.test", client)
+        repeat(10) {
+            api.requestCode("user@example.test")
+            assertEquals("1", api.verifyCode("user@example.test", "123456").user.id)
+        }
+    }
+
     @Test
     fun `profile save sends only changed route mileage fields and can turn estimation off`() = runBlocking {
         val client = OkHttpClient.Builder().addInterceptor { chain ->

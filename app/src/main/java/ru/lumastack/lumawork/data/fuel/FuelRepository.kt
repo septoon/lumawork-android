@@ -40,11 +40,12 @@ class FuelRepository(
     suspend fun refresh(session: AppSession): FuelSnapshot {
         val owner = session.user.id
         val revision = cacheMutex.withLock { revisions[owner] ?: 0L }
-        val records = api.records(session.token)
+        val response = api.overview(session.token)
         return update(owner) { previous ->
             if ((revisions[owner] ?: 0L) != revision) previous
             else {
-                var merged = previous.copy(records = records, updatedAtEpochMillis = nowEpochMillis())
+                var merged = previous.copy(records = response.records, updatedAtEpochMillis = nowEpochMillis(),
+                    effectiveFuelRates = response.effectiveFuelRates.filterValues { it.isFinite() && it > 0 })
                 previous.pendingMileageMonths.forEach { month ->
                     val pending = previous.monthlyMileageRecord(month) ?: return@forEach
                     val serverId = merged.monthlyMileageRecord(month)?.id ?: pending.id

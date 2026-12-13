@@ -62,6 +62,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import ru.lumastack.lumawork.R
 import ru.lumastack.lumawork.ui.theme.AppSegmentedControl
@@ -138,6 +140,7 @@ enum class AppDestination(
     Wiki("Помощник", "Помощник и база знаний", "П"),
     Ftp("FTP", "Файлы Сервионики", "F"),
     Tools("Инструменты", "USB-диагностика терминалов", "И"),
+    News("Лента новостей", "Новости Инженера", "Н"),
     Network("Сеть", "Подключение и сетевые инструменты", "С"),
     Salary("Зарплата", "Выплаты и документы", "₽"),
     Requests("Заявки", "SimpleOne и архив", "З"),
@@ -177,16 +180,19 @@ fun AppShell(
         key = "simpleone-${session.user.id}-${session.token.hashCode()}",
         factory = SimpleOneViewModel.factory(simpleOneRepository, session.user.id, isOffline),
     )
+    val simpleOneState by simpleOneViewModel.state.collectAsStateWithLifecycle()
     val commentsJson = remember { kotlinx.serialization.json.Json { ignoreUnknownKeys = true; encodeDefaults = true } }
     val commentsRepository = ru.lumastack.lumawork.ui.requests.rememberClientPersonalCommentsRepository(
         session, ru.lumastack.lumawork.BuildConfig.API_ORIGIN, commentsJson, isOffline,
+        simpleOneState.snapshot.currentUser?.sysId?.takeIf { simpleOneState.isAuthorized },
+        simpleOneState.sessionRevision,
     )
-    val simpleOneState by simpleOneViewModel.state.collectAsStateWithLifecycle()
     DisposableEffect(simpleOneViewModel) {
-        onDispose { simpleOneViewModel.updateOffline(true) }
+        onDispose { simpleOneViewModel.detach() }
     }
     androidx.compose.runtime.LaunchedEffect(simpleOneViewModel, isOffline) {
         simpleOneViewModel.updateOffline(isOffline)
+        simpleOneViewModel.attach()
     }
     val refreshStoredRequests = !isOffline && !simpleOneState.isInitializing && simpleOneState.isAuthorized
     androidx.compose.runtime.LaunchedEffect(simpleOneViewModel, refreshStoredRequests) {
@@ -273,9 +279,10 @@ fun AppShell(
     val availableDestinations = remember(session.user.isAdminRole) {
         AppDestination.entries.filter { (!it.adminOnly || session.user.isAdminRole) && it != AppDestination.Feedback }
     }
+    val menuDestinations = availableDestinations.filterNot { it == AppDestination.Network }
     val availableIds = availableDestinations.map { it.name }
-    val visibleIds = settings.navigation.visible(availableIds)
-    val destinations = availableDestinations.filter { it.name in visibleIds }
+    val visibleIds = settings.navigation.visible(menuDestinations.map { it.name })
+    val destinations = menuDestinations.filter { it.name in visibleIds }
     var selectedName by rememberSaveable(session.user.id) { mutableStateOf(destinations.first().name) }
     // Visibility filters the menu; internal actions can still open an available hidden screen.
     val selected = availableDestinations.firstOrNull { it.name == selectedName } ?: destinations.first()
@@ -284,7 +291,7 @@ fun AppShell(
     androidx.compose.runtime.LaunchedEffect(navigationConfiguration) {
         // A restored internal route may be hidden in the menu. Normalize it only after an actual settings/role change.
         val allowed = if (appliedNavigationConfiguration == navigationConfiguration) availableIds else visibleIds
-        if (selectedName !in allowed) selectedName = destinations.first().name
+        if (selectedName !in allowed && selectedName != AppDestination.Network.name) selectedName = destinations.first().name
         appliedNavigationConfiguration = navigationConfiguration
     }
     val onSelect: (AppDestination) -> Unit = { selectedName = it.name }
@@ -347,7 +354,7 @@ fun AppShell(
         )
         if (settingsOpen) AppSettingsSheet(
             session = session, offline = isOffline, auth = authRepository, images = vehicleImageRepository,
-            auto = autoRepository, fuel = fuelRepository, preferences = preferences, settings = settings, destinations = availableDestinations,
+            auto = autoRepository, fuel = fuelRepository, preferences = preferences, settings = settings, destinations = menuDestinations,
             onDismiss = { settingsOpen = false },
             onOpenProfile = { profileEditing = true; profileOpen = true },
             onLogout = { settingsOpen = false; onLogout() },
@@ -417,6 +424,14 @@ private fun AppDrawerShell(
     val groupProgress = coordinationRepository.groupClosedRepository?.state?.collectAsStateWithLifecycle()?.value
     val header = remember(selected) { AppHeaderState() }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    androidx.compose.runtime.LaunchedEffect(drawerState.targetValue) {
+        if (drawerState.targetValue == DrawerValue.Open) {
+            focusManager.clearFocus()
+            keyboard?.hide()
+        }
+    }
     val drawerConfiguration = androidx.compose.ui.platform.LocalConfiguration.current
     val squareDrawer = appContentWidthClass(drawerConfiguration.screenWidthDp, drawerConfiguration.screenHeightDp,
         androidx.compose.ui.platform.LocalDensity.current.fontScale) != ru.lumastack.lumawork.ui.adaptive.AppWidthClass.Compact
@@ -426,7 +441,7 @@ private fun AppDrawerShell(
         drawerState = drawerState,
         scrimColor = ru.lumastack.lumawork.ui.theme.AppSurfaces.scrim,
         drawerContent = {
-            ModalDrawerSheet(modifier = Modifier.width(320.dp),
+            ModalDrawerSheet(drawerState = drawerState, modifier = Modifier.width(320.dp),
                 drawerShape = if (squareDrawer) androidx.compose.ui.graphics.RectangleShape else androidx.compose.material3.DrawerDefaults.shape,
                 drawerContainerColor = if (ru.lumastack.lumawork.ui.theme.LocalAppDarkTheme.current)
                     androidx.compose.ui.graphics.Color.Black else androidx.compose.ui.graphics.Color.White,
@@ -460,6 +475,7 @@ private fun AppDrawerShell(
                         onOpenNavigation = { if (workScheduleOpen) workScheduleOpen = false else scope.launch { drawerState.open() } },
                         workScheduleOpen = workScheduleOpen,
                         onOpenWorkSchedule = { workScheduleOpen = true },
+                        onOpenNetwork = { onSelect(AppDestination.Network) },
                         requestsState = simpleOneState,
                         requestsActions = simpleOneActions,
                         routeRepository = routeRepository,
@@ -519,6 +535,7 @@ private fun AppTopBar(
     onOpenNavigation: () -> Unit,
     workScheduleOpen: Boolean,
     onOpenWorkSchedule: () -> Unit,
+    onOpenNetwork: () -> Unit,
     requestsState: SimpleOneUiState,
     requestsActions: RequestsActions,
     routeRepository: RouteRepository,
@@ -572,6 +589,10 @@ private fun AppTopBar(
                     destination == AppDestination.Home ->
                         IconButton(onClick = onOpenProfile, modifier = Modifier.semantics { contentDescription = "Открыть профиль" }) {
                             ProfileAvatar(session.user, images)
+                        }
+                    destination == AppDestination.Tools ->
+                        IconButton(onClick = onOpenNetwork) {
+                            Icon(painterResource(R.drawable.ic_nav_network), "Сетевые инструменты")
                         }
                     content != null -> content.actions(this)
                 }
@@ -656,6 +677,7 @@ private fun DestinationMark(destination: AppDestination) {
         AppDestination.Wiki -> R.drawable.ic_nav_menu_book
         AppDestination.Ftp -> R.drawable.ic_nav_folder_open
         AppDestination.Tools -> R.drawable.ic_nav_tools
+        AppDestination.News -> R.drawable.ic_nav_article
         AppDestination.Network -> R.drawable.ic_nav_network
         AppDestination.Salary -> R.drawable.ic_nav_account_balance_wallet
         AppDestination.Requests -> R.drawable.ic_nav_assignment
@@ -795,6 +817,7 @@ private fun DestinationContent(
                 onFtp = { onSelect(AppDestination.Ftp) },
                 onWiki = { onAssistantSection("wiki"); onSelect(AppDestination.Wiki) },
             )
+            AppDestination.News -> ru.lumastack.lumawork.ui.news.NewsRoute(session, isOffline)
             AppDestination.Network -> NetworkRoute(
                 widthClass = contentWidthClass,
                 sessionToken = session.token.takeUnless { isOffline },

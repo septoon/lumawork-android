@@ -7,7 +7,7 @@ import org.junit.Test
 
 class AppUserTest {
     @Test
-    fun `legacy admin session without permissions keeps all permissions`() {
+    fun `legacy admin session keeps existing sections without editorial permissions`() {
         val user = AppUser(
             id = "1",
             email = "admin@example.com",
@@ -15,7 +15,7 @@ class AppUserTest {
             adminPermissions = null,
         )
 
-        assertEquals(AdminPermission.entries.toSet(), user.adminPermissionSet)
+        assertEquals(AdminPermission.entries.filterNot { it.rawValue.startsWith("news.") }.toSet(), user.adminPermissionSet)
     }
 
     @Test
@@ -29,6 +29,14 @@ class AppUserTest {
 
         assertTrue(user.can(AdminPermission.ViewUsers))
         assertFalse(user.can(AdminPermission.DeleteUsers))
+    }
+
+    @Test
+    fun `explicit publishing implies view while preserving edit as a separate grant`() {
+        val user = AppUser("1", "admin@example.test", "admin", listOf("news.publish"))
+        assertTrue(user.can(AdminPermission.ViewNews))
+        assertTrue(user.can(AdminPermission.PublishNews))
+        assertFalse(user.can(AdminPermission.EditNews))
     }
 
     @Test

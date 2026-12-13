@@ -29,8 +29,13 @@ dependencyResolutionManagement {
                 }
             }
         }
-        maven("https://redirector.gvt1.com/edgedl/android/maven2")
-        google()
+        // Resolve kotlinx dependencies from Maven Central, not Google Maven.
+        maven("https://redirector.gvt1.com/edgedl/android/maven2") {
+            content { excludeGroup("org.jetbrains.kotlinx") }
+        }
+        google {
+            content { excludeGroup("org.jetbrains.kotlinx") }
+        }
         mavenCentral()
     }
 }

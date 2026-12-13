@@ -23,8 +23,13 @@ data class AppUser(
     val adminPermissionSet: Set<AdminPermission>
         get() {
             if (!isAdminRole) return emptySet()
-            val values = adminPermissions ?: return AdminPermission.entries.toSet()
-            return values.mapNotNull(AdminPermission::fromRawValue).toSet()
+            val values = adminPermissions
+                ?: return AdminPermission.entries.filterNot { it.rawValue.startsWith("news.") }.toSet()
+            val permissions = values.mapNotNull(AdminPermission::fromRawValue).toMutableSet()
+            if (AdminPermission.EditNews in permissions || AdminPermission.PublishNews in permissions) {
+                permissions += AdminPermission.ViewNews
+            }
+            return permissions
         }
 
     fun can(permission: AdminPermission): Boolean = permission in adminPermissionSet
@@ -48,7 +53,10 @@ enum class AdminPermission(val rawValue: String) {
     EditImages("images.edit"),
     DeleteImages("images.delete"),
     ViewFeedback("feedback.view"),
-    ManageFeedback("feedback.manage");
+    ManageFeedback("feedback.manage"),
+    ViewNews("news.view"),
+    EditNews("news.edit"),
+    PublishNews("news.publish");
 
     companion object {
         fun fromRawValue(value: String): AdminPermission? = entries.firstOrNull { it.rawValue == value }
