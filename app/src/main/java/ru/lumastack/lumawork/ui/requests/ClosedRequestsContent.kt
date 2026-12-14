@@ -92,6 +92,7 @@ fun ClosedRequestsContent(
     modifier: Modifier = Modifier,
     personalComment: @Composable (SimpleOneRequest) -> Unit = {},
     widthClass: AppWidthClass = AppWidthClass.Compact,
+    loadingText: String? = null,
 ) {
     val columns = if (widthClass == AppWidthClass.Compact) 1 else 2
     val today = LocalDate.now()
@@ -150,7 +151,7 @@ fun ClosedRequestsContent(
         if (filtered.isEmpty()) item(key = "closed-empty") {
             AppCard(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (isLoading && !hasArchive) RequestLoadingTitle(true, text = "Обновляю список заявок")
+                    if (isLoading && !hasArchive) RequestLoadingTitle(true, text = loadingText ?: "Обновляю список заявок")
                     else Text(when {
                         !hasArchive && offline -> "Для загрузки архива нужно подключение к интернету."
                         !hasArchive && !authorized -> "Войдите в SimpleOne, чтобы загрузить архив."

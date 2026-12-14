@@ -133,7 +133,8 @@ fun RequestsScreen(
             }) {
                 ClosedRequestsContent(state.closedArchiveItems.takeIf { state.isAuthorized }.orEmpty(), state.searchQuery, actions.onSearchQueryChange,
                     state.isClosedLoading || state.isRestoringClosedArchive, state.hasLoadedClosedArchive, state.isOffline, state.isAuthorized,
-                    actions.onOpenRequest, onOpenTerminal, personalComment = personalComment, widthClass = listWidthClass)
+                    actions.onOpenRequest, onOpenTerminal, personalComment = personalComment, widthClass = listWidthClass,
+                    loadingText = if (state.isRestoringClosedArchive) "Открываю локальный архив…" else state.closedSyncProgressText)
             }
             }
         } else RequestsListContent(state, listWidthClass, actions, listState, personalComment, onOpenTerminal)

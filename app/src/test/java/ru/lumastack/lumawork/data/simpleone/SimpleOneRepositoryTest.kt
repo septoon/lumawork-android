@@ -141,6 +141,24 @@ class SimpleOneRepositoryTest {
         assertNull(cache.archives[simpleOneOwnerScope("U", "A")])
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun `stalled XLSX falls back to the closed list and saves the archive`() = runTest {
+        val session = StoredSimpleOneSession("owner", "auth", "engineer")
+        val sessions = FakeSimpleOneSessionStore().apply { save(session) }
+        val closed = request().copy(requestType = "install", resolvedAt = "2026-10-27 10:00:00", closureCode = "Решено с выездом")
+        val api = FakeSimpleOneApi(closed = listOf(closed), beforeExport = { awaitCancellation() })
+        val cache = FakeSimpleOneSupplementalCache()
+        val repository = SimpleOneRepository(api, sessions, FakeSimpleOneCache(), cache)
+
+        val archive = repository.refreshClosedArchive("owner")
+
+        assertEquals(150_000L, testScheduler.currentTime)
+        assertEquals(1, api.exportCalls)
+        assertEquals(1, api.archiveCalls)
+        assertEquals(ClosedArchiveSource.ListApi, archive.source)
+        assertEquals(listOf(closed.number), cache.archives.getValue(ownerArchive).requests.map { it.number })
+    }
+
     @Test fun `failed later page retains checked rows without advancing the saved cursor`() = runBlocking {
         val sessions = FakeSimpleOneSessionStore().apply { save(StoredSimpleOneSession("owner", "auth", "engineer")) }
         val cursor = ClosedRequestsSyncCursor("2026-10-27 12:00:00", "old")

@@ -7,6 +7,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -285,7 +286,9 @@ class SimpleOneRepository(
             }
             onProgress("Подготовка полного архива SimpleOne…")
             val (listed, source) = try {
-                val xlsx = api.exportClosedRequests(currentUser.sysId, session.authKey)
+                val xlsx = withTimeoutOrNull(150_000L) {
+                    api.exportClosedRequests(currentUser.sysId, session.authKey)
+                } ?: throw SimpleOneFailure.Http(408, "SimpleOne не подготовил XLSX-выгрузку.")
                 onProgress("Обработка закрытых заявок…")
                 val records = withContext(Dispatchers.Default) { SimpleOneXlsxParser.parse(xlsx) }
                 records to ClosedArchiveSource.Xlsx
