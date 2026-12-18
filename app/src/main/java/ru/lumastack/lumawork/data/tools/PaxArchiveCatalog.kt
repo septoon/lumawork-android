@@ -83,18 +83,28 @@ object PaxArchiveCatalog {
         var created = false
         try {
             archive.outputStream().use { out -> input.use { copyLimited(it, MAX_ARCHIVE) { bytes, count -> out.write(bytes, 0, count) } } }
-            val source = unwrap(archive, parent, temporaryArchives, kind)
+            val source = unwrap(archive, parent, temporaryArchives, kind, model)
             validateCentralDirectory(source)
             openZip(source).use { zip ->
                 val entries = checkedEntries(zip)
-                val scoped = if (kind == PaxArchiveKind.Prolin) entries else {
-                    val roots = modelRoots(entries.keys, model)
-                    require(roots.size == 1) { "Папка ${model.archiveFolder} отсутствует или неоднозначна" }
-                    val root = roots.single()
-                    entries.filterKeys { it.startsWith("$root/") }.mapKeys { it.key.removePrefix("$root/") }
+                val scoped = when {
+                    kind == PaxArchiveKind.Prolin -> entries
+                    model == PaxModel.S210 -> selectS210(zip, entries)
+                    else -> {
+                        val roots = modelRoots(entries.keys, model)
+                        require(roots.size == 1) { "Папка ${model.archiveFolder} отсутствует или неоднозначна" }
+                        val root = roots.single()
+                        entries.filterKeys { it.startsWith("$root/") }.mapKeys { it.key.removePrefix("$root/") }
+                    }
                 }
-                val selection = if (kind == PaxArchiveKind.Prolin) selectSystem(zip, scoped, model)
-                    else if (model == PaxModel.S210) selectS210(scoped.keys) else selectProlin(zip, scoped, model)
+                val selection = when {
+                    kind == PaxArchiveKind.Prolin -> selectSystem(zip, scoped, model)
+                    model == PaxModel.S210 -> Selection(
+                        scoped.keys.single { it.startsWith("APP/") },
+                        os = scoped.keys.singleOrNull { it.startsWith("OS/") },
+                    )
+                    else -> selectProlin(zip, scoped, model)
+                }
                 require(destination.mkdir()) { "Не удалось создать каталог импорта" }
                 created = true
                 val paths = (listOfNotNull(selection.boot, selection.os, selection.application, selection.script) + selection.appData + selection.options)
@@ -137,7 +147,7 @@ object PaxArchiveCatalog {
         File(directory, MANIFEST).writeText(manifest.toString())
     }
 
-    private fun unwrap(input: File, parent: File, temporary: MutableList<File>, kind: PaxArchiveKind): File {
+    private fun unwrap(input: File, parent: File, temporary: MutableList<File>, kind: PaxArchiveKind, model: PaxModel): File {
         var current = input
         repeat(4) { depth ->
             if (PaxCompressedArchive.isCompressed(current)) {
@@ -171,7 +181,9 @@ object PaxArchiveCatalog {
                     }
                     return current
                 }
-                if (PaxModel.entries.any { modelRoots(entries.keys, it).isNotEmpty() }) return current
+                val hasFirmware = if (model == PaxModel.S210) s210Candidates(entries.keys).isNotEmpty()
+                    else PaxModel.entries.any { modelRoots(entries.keys, it).isNotEmpty() }
+                if (hasFirmware) return current
                 val archives = entries.filterKeys { it.isPaxArchiveName() }
                 if (archives.isEmpty()) return current
                 require(archives.size == 1) { "Внутри несколько архивов. Выберите архив с папкой нужной модели." }
@@ -191,11 +203,16 @@ object PaxArchiveCatalog {
     private fun modelRoots(paths: Set<String>, model: PaxModel): List<String> {
         val roots = paths.flatMap { path ->
             val parts = path.split('/')
-            parts.indices.filter { index -> parts[index] == model.archiveFolder || (model == PaxModel.S210 && parts[index] == "soft PP pax s200") }
+            parts.indices.filter { index ->
+                parts[index] == model.archiveFolder || (model == PaxModel.S210 && parts[index] == "soft PP pax s200")
+            }
                 .map { index -> parts.take(index + 1).joinToString("/") }
         }.distinct()
         return if (model == PaxModel.S210) roots.filter { root ->
-            paths.any { path -> path.startsWith("$root/") && isS210Application(path.removePrefix("$root/")) }
+            paths.any { path ->
+                path.substringBeforeLast('/', "") == "$root/APP" &&
+                    path.endsWith(".APP", true) && s210FileName.containsMatchIn(path.substringAfterLast('/'))
+            }
         } else roots
     }
 
@@ -279,15 +296,60 @@ object PaxArchiveCatalog {
         return Selection(application, boot?.path, os?.path, data, options, script, osVersion = os?.version, bootVersion = boot?.version)
     }
 
-    private fun isS210Application(path: String) = path.substringBeforeLast('/', "") == "APP" &&
-        path.endsWith(".APP", true) && path.substringAfterLast('/').contains(Regex("(?i)(?<![A-Z0-9])S210(?![0-9])"))
+    private val s210FileName = Regex("(?i)(?<![A-Z0-9])S210(?![0-9])")
 
-    private fun selectS210(paths: Set<String>): Selection {
-        // The source may be named s200, but a S200 payload must never be used on S210.
-        val apps = paths.filter(::isS210Application)
-        val systems = paths.filter { it.substringBeforeLast('/', "") == "OS" && it.endsWith(".BIN", true) && it.substringAfterLast('/').contains(Regex("(?i)(?<![A-Z0-9])S210(?![0-9])")) }
-        require(apps.size == 1 && systems.size <= 1) { "Не найден однозначный комплект APP/OS для S210; S200 несовместим" }
-        return Selection(apps.single(), os = systems.singleOrNull())
+    private fun s210Candidates(paths: Set<String>): List<List<String>> {
+        val folders = paths.filter { path ->
+            (path.endsWith(".APP", true) || path.endsWith(".BIN", true)) &&
+                s210FileName.containsMatchIn(path.substringAfterLast('/'))
+        }.groupBy { path ->
+            val parents = path.split('/').dropLast(1)
+            val role = if (path.endsWith(".APP", true)) "APP" else "OS"
+            val roleIndex = parents.indexOfLast { it.equals(role, true) }
+            val root = if (roleIndex < 0) parents else {
+                val namedRoot = parents.take(roleIndex).indexOfLast {
+                    it.equals(PaxModel.S210.archiveFolder, true) || it.equals("soft PP pax s200", true)
+                }
+                parents.take(if (namedRoot >= 0) namedRoot + 1 else roleIndex)
+            }
+            (roleIndex >= 0) to root.joinToString("/")
+        }
+        return folders.filter { (scope, files) ->
+            files.any { it.endsWith(".APP", true) } &&
+                (scope.first || files.any { it.endsWith(".BIN", true) })
+        }.values.toList()
+    }
+
+    private fun selectS210(zip: ZipFile, entries: Map<String, ZipEntry>): Map<String, ZipEntry> {
+        val candidates = s210Candidates(entries.keys)
+        require(candidates.isNotEmpty()) { "Не найден комплект APP/OS для S210." }
+        val hashes = mutableMapOf<String, List<Byte>>()
+        fun checksum(path: String) = hashes.getOrPut(path) {
+            val digest = MessageDigest.getInstance("SHA-256")
+            checkedCopy(zip, entries.getValue(path), MAX_FILE) { bytes, count -> digest.update(bytes, 0, count) }
+            digest.digest().toList()
+        }
+        fun unique(paths: List<String>): String? {
+            require(paths.size <= 1 || paths.map(::checksum).distinct().size == 1) {
+                "В комплекте S210 несколько разных файлов для одного этапа."
+            }
+            return paths.firstOrNull()
+        }
+        val packages = candidates.map { files ->
+            val app = requireNotNull(unique(files.filter { it.endsWith(".APP", true) }))
+            val os = unique(files.filter { it.endsWith(".BIN", true) }.sortedBy {
+                !it.substringAfterLast('/').equals("S210OS.BIN", true)
+            })
+            app to os
+        }
+        require(packages.size == 1 || packages.map { (app, os) -> checksum(app) to os?.let(::checksum) }.distinct().size == 1) {
+            "В архиве несколько разных комплектов S210."
+        }
+        val (app, os) = packages.first()
+        return buildMap {
+            put("APP/${app.substringAfterLast('/')}", entries.getValue(app))
+            os?.let { put("OS/${it.substringAfterLast('/')}", entries.getValue(it)) }
+        }
     }
 
     private fun applicationVersion(file: File): String? {

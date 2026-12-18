@@ -265,6 +265,51 @@ class PaxArchiveCatalogTest {
         assertTrue(runCatching { prepare(source, PaxModel.S210) }.isFailure)
     }
 
+    @Test fun `S210 extracts nested APP and OS without retaining unrelated entries`() {
+        val root = "Пакеты/ВТБ/Пинпады/Комплект"
+        val result = prepare(mapOf(
+            "$root/app/release/S210_1_00_22.APP" to byteArrayOf(1),
+            "$root/os/images/S210OS.BIN" to byteArrayOf(2),
+            "$root/os/old/S200.BIN" to byteArrayOf(3),
+            "$root/tools/driver.exe" to byteArrayOf(4),
+            "$root/tools/driver.zip" to byteArrayOf(5),
+            "$root/Инструкция.docx" to byteArrayOf(6),
+        ), PaxModel.S210)
+        assertArrayEquals(byteArrayOf(1), result.application!!.file.readBytes())
+        assertArrayEquals(byteArrayOf(2), result.os!!.file.readBytes())
+        assertEquals(setOf(".pax-import.json", "APP/S210_1_00_22.APP", "OS/S210OS.BIN"),
+            result.directory.walkTopDown().filter(File::isFile).map { it.relativeTo(result.directory).invariantSeparatorsPath }.toSet())
+    }
+
+    @Test fun `S210 imports flat vendor copies only when payloads agree`() {
+        val root = "wrapper/PP_S210_1_00_22"
+        val source = linkedMapOf(
+            "$root/S210_1_00_22.APP" to byteArrayOf(1),
+            "$root/runthos-S210OS.BIN" to byteArrayOf(2),
+            "$root/S210OS.BIN" to byteArrayOf(2),
+            "$root/duplicate/S210_1_00_22.APP" to byteArrayOf(1),
+            "$root/duplicate/S210OS.BIN" to byteArrayOf(2),
+            "$root/RELEASE.TXT" to byteArrayOf(3),
+        )
+        val result = prepare(source, PaxModel.S210)
+        assertEquals("S210_1_00_22.APP", result.application?.name)
+        assertEquals("S210OS.BIN", result.os?.name)
+        source["$root/runthos-S210OS.BIN"] = byteArrayOf(4)
+        assertTrue(runCatching { prepare(source, PaxModel.S210) }.isFailure)
+        source["$root/runthos-S210OS.BIN"] = byteArrayOf(2)
+        source["$root/duplicate/S210_1_00_22.APP"] = byteArrayOf(4)
+        assertTrue(runCatching { prepare(source, PaxModel.S210) }.isFailure)
+    }
+
+    @Test fun `S210 does not pair APP with the OS from another bundle`() {
+        val result = prepare(mapOf(
+            "one/APP/S210.APP" to byteArrayOf(1),
+            "two/OS/S210OS.BIN" to byteArrayOf(2),
+        ), PaxModel.S210)
+        assertEquals("S210.APP", result.application?.name)
+        assertNull(result.os)
+    }
+
     @Test fun `oversized declared entry is rejected before extraction`() {
         val bytes = zip(files())
         val offset = (0..bytes.size - 46).first { bytes[it] == 0x50.toByte() && bytes[it + 1] == 0x4b.toByte() && bytes[it + 2] == 1.toByte() && bytes[it + 3] == 2.toByte() }
