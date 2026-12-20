@@ -179,7 +179,8 @@ fun AuthContent(
                 Spacer(Modifier.height(8.dp))
                 Text(
                     text = if (state.phase == AuthPhase.Code) {
-                        "Введите код, отправленный на почту."
+                        if (ru.lumastack.lumawork.BuildConfig.LOCAL_ONLY) "Введите локальный учебный код."
+                        else "Введите код, отправленный на почту."
                     } else {
                         "Учётная запись больше не имеет доступа к приложению."
                     },

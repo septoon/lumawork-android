@@ -151,6 +151,9 @@ enum class AppDestination(
     Admin("Админка", "Контроль приложения и сервера", "У", adminOnly = true),
 }
 
+internal val LocalScreenSelection = androidx.compose.runtime.staticCompositionLocalOf<kotlinx.coroutines.flow.Flow<AppDestination>?> { null }
+internal val LocalDestinationPreview = androidx.compose.runtime.staticCompositionLocalOf<(@Composable (AppDestination) -> Boolean)?> { null }
+
 @Composable
 fun AppShell(
     session: AppSession,
@@ -295,11 +298,16 @@ fun AppShell(
         appliedNavigationConfiguration = navigationConfiguration
     }
     val onSelect: (AppDestination) -> Unit = { selectedName = it.name }
+    val screenSelection = LocalScreenSelection.current
+    androidx.compose.runtime.LaunchedEffect(screenSelection, availableDestinations) {
+        screenSelection?.collect { if (it in availableDestinations) onSelect(it) }
+    }
+
     val home = destinations.firstOrNull { it == AppDestination.Home } ?: destinations.first()
     BackHandler(enabled = selected != home) { onSelect(home) }
     ru.lumastack.lumawork.ui.gsm.GsmProfileOnboarding(session, isOffline, autoRepository, fuelRepository, authRepository,
         onProfileSaved = { routeRepository.gsmProfileSaved(session.user.id) })
-    RequestNotificationsHost(session, isOffline, simpleOneState.snapshot, simpleOneState.isAuthorized)
+    if (!ru.lumastack.lumawork.BuildConfig.LOCAL_ONLY) RequestNotificationsHost(session, isOffline, simpleOneState.snapshot, simpleOneState.isAuthorized)
     val notification = LocalRequestNotification.current
     androidx.compose.runtime.LaunchedEffect(notification?.requestId, session.user.id, simpleOneState.isAuthorized, isOffline) {
         if (notification == null || !simpleOneState.isAuthorized) return@LaunchedEffect
@@ -737,6 +745,7 @@ private fun DestinationContent(
                 authorizationRevision = simpleOneState.snapshot.updatedAtEpochMillis)
             return@BoxWithConstraints
         }
+        if (LocalDestinationPreview.current?.invoke(destination) == true) return@BoxWithConstraints
         when (destination) {
             AppDestination.Backpack -> BackpackRoute(
                 ownerUserId = session.user.id,

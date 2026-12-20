@@ -1,5 +1,7 @@
 package ru.lumastack.lumawork.data.requests
 
+import ru.lumastack.lumawork.appHttpBuilder
+
 import java.io.IOException
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -12,7 +14,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 
 /** Read-only references used by request details; paths and fields match the iOS client. */
 internal class RequestReferenceApi(private val origin: String, private val json: Json) {
-    private val client = OkHttpClient.Builder().callTimeout(20, java.util.concurrent.TimeUnit.SECONDS).build()
+    private val client = appHttpBuilder().callTimeout(20, java.util.concurrent.TimeUnit.SECONDS).build()
     suspend fun company(tin: String, token: String): List<Pair<String, String>> {
         require(tin.length in listOf(10, 12) && tin.all(Char::isDigit)) { "Некорректный ИНН." }
         val company = get("api/v2/reference/companies/$tin", token)["company"] as? JsonObject ?: error("Сервер вернул некорректные данные организации.")

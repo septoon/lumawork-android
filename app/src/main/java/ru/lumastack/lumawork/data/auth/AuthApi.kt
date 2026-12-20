@@ -1,5 +1,7 @@
 package ru.lumastack.lumawork.data.auth
 
+import ru.lumastack.lumawork.appHttpBuilder
+
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
@@ -193,7 +195,7 @@ class OkHttpAuthApi(
             explicitNulls = false
         }
 
-        private fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
+        private fun defaultClient(): OkHttpClient = appHttpBuilder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(45, TimeUnit.SECONDS)
             .writeTimeout(45, TimeUnit.SECONDS)

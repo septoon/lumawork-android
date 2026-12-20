@@ -1,5 +1,7 @@
 package ru.lumastack.lumawork.data.salary
 
+import ru.lumastack.lumawork.appHttpBuilder
+
 import android.content.Context
 import java.io.File
 import java.io.IOException
@@ -105,7 +107,7 @@ sealed class SalaryFailure(message: String, cause: Throwable? = null) : Exceptio
 }
 interface SalaryApi { suspend fun records(token: String): List<SalaryEntry>; suspend fun create(token: String, draft: SalaryDraft): SalaryEntry; suspend fun update(token: String, id: String, draft: SalaryDraft): SalaryEntry; suspend fun delete(token: String, id: String) }
 
-class OkHttpSalaryApi(origin: String, private val json: Json, private val client: OkHttpClient = OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).build()) : SalaryApi {
+class OkHttpSalaryApi(origin: String, private val json: Json, private val client: OkHttpClient = appHttpBuilder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).build()) : SalaryApi {
     private val base = origin.trimEnd('/')
     override suspend fun records(token: String): List<SalaryEntry> {
         val response = execute<JsonObject>(request("/api/v2/salary", token))

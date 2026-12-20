@@ -18,10 +18,11 @@ import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
+import ru.lumastack.lumawork.appHttpBuilder
 
 class VehicleImageRepository(
     context: Context,
-    private val client: OkHttpClient = OkHttpClient.Builder()
+    private val client: OkHttpClient = appHttpBuilder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .build(),

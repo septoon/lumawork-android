@@ -17,7 +17,14 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -29,6 +36,8 @@ import androidx.compose.ui.unit.dp
 import ru.lumastack.lumawork.data.auto.VehicleImageRepository
 import ru.lumastack.lumawork.domain.model.AppUser
 import ru.lumastack.lumawork.ui.theme.AppPanel
+
+internal val LocalProfileVehicleImage = staticCompositionLocalOf<String?> { null }
 
 @Composable
 internal fun ProfileOverview(
@@ -78,7 +87,16 @@ internal fun ProfileOverview(
             item(key = "work") { ProfileInfoSection("Работа", listOf("Город" to city)) }
         }
         if (showVehicle && vehicle.isNotEmpty()) item(key = "vehicle") {
-            ProfileInfoSection("Автомобиль", vehicle, copyValues = true)
+            Column {
+                LocalProfileVehicleImage.current?.let { url ->
+                    val preview by produceState<android.graphics.Bitmap?>(null, url) { value = images.load(url) }
+                    preview?.let { bitmap ->
+                        Image(bitmap.asImageBitmap(), "Автомобиль профиля",
+                            Modifier.fillMaxWidth().height(176.dp), contentScale = ContentScale.Fit)
+                    }
+                }
+                ProfileInfoSection("Автомобиль", vehicle, copyValues = true)
+            }
         }
         item(key = "documents") {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -1,5 +1,7 @@
 package ru.lumastack.lumawork.data.wiki
 
+import ru.lumastack.lumawork.appHttpBuilder
+
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
@@ -37,7 +39,7 @@ class OkHttpWikiApi(
     origin: String,
     private val token: () -> String,
     private val json: Json,
-    private val client: OkHttpClient = OkHttpClient.Builder()
+    private val client: OkHttpClient = appHttpBuilder()
         .connectTimeout(15, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true).build(),
 ) : WikiApi {

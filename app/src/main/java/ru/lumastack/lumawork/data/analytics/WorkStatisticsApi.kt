@@ -1,5 +1,7 @@
 package ru.lumastack.lumawork.data.analytics
 
+import ru.lumastack.lumawork.appHttpBuilder
+
 import java.io.IOException
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -36,7 +38,7 @@ class StatisticsFailure(val status: Int, val code: String, val availableCities: 
 /** Capability deliberately uses a separate bearer-only client. */
 class OkHttpWorkStatisticsApi(
     private val origin: String, private val protectedClient: OkHttpClient,
-    private val capabilityClient: OkHttpClient = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false).build(),
+    private val capabilityClient: OkHttpClient = appHttpBuilder().followRedirects(false).followSslRedirects(false).build(),
     private val onAuthFailure: (String) -> Unit = {},
 ) : WorkStatisticsApi, LeaderboardApi {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }

@@ -1,5 +1,7 @@
 package ru.lumastack.lumawork.data.fuel
 
+import ru.lumastack.lumawork.appHttpBuilder
+
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
@@ -31,7 +33,7 @@ sealed class FuelImportFailure(message: String, cause: Throwable? = null) : Exce
 class OkHttpFuelImportApi(
     baseOrigin: String = BuildConfig.API_ORIGIN,
     private val json: Json = Json { ignoreUnknownKeys = true; encodeDefaults = true; explicitNulls = false },
-    private val client: OkHttpClient = OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS)
+    private val client: OkHttpClient = appHttpBuilder().connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS).writeTimeout(60, TimeUnit.SECONDS).retryOnConnectionFailure(false).build(),
 ) : FuelImportApi {
     private val origin = baseOrigin.trimEnd('/')

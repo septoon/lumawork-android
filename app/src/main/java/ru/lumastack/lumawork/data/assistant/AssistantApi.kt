@@ -1,5 +1,7 @@
 package ru.lumastack.lumawork.data.assistant
 
+import ru.lumastack.lumawork.appHttpBuilder
+
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
@@ -13,7 +15,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 
 class OkHttpAssistantApi(origin: String,
-    private val client: OkHttpClient = OkHttpClient.Builder().connectTimeout(20, TimeUnit.SECONDS).readTimeout(180, TimeUnit.SECONDS)
+    private val client: OkHttpClient = appHttpBuilder().connectTimeout(20, TimeUnit.SECONDS).readTimeout(180, TimeUnit.SECONDS)
         .callTimeout(210, TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false).build(),
 ) : AssistantApi {
     private val base = origin.trimEnd('/').toHttpUrl().also { require(it.isHttps) }

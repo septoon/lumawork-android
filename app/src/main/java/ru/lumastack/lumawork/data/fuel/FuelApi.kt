@@ -1,5 +1,7 @@
 package ru.lumastack.lumawork.data.fuel
 
+import ru.lumastack.lumawork.appHttpBuilder
+
 import java.io.IOException
 import java.util.UUID
 import java.util.Locale
@@ -50,7 +52,7 @@ sealed class FuelFailure(message: String, cause: Throwable? = null) : Exception(
 class OkHttpFuelApi(
     baseOrigin: String,
     private val json: Json,
-    private val client: OkHttpClient = OkHttpClient.Builder()
+    private val client: OkHttpClient = appHttpBuilder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)

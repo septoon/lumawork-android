@@ -1,5 +1,7 @@
 package ru.lumastack.lumawork.data.backpack
 
+import ru.lumastack.lumawork.appHttpBuilder
+
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
@@ -21,7 +23,7 @@ class BackpackPhotoRepository(
     private val origin: String,
     private val cache: BackpackPhotoCatalogCache,
     private val equipmentCache: BackpackPhotoCatalogCache,
-    private val client: OkHttpClient = OkHttpClient.Builder()
+    private val client: OkHttpClient = appHttpBuilder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .build(),

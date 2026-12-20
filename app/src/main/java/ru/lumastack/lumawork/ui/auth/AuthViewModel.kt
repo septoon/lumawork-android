@@ -83,7 +83,8 @@ class AuthViewModel(private val repository: AuthRepository) : ViewModel() {
                     phase = AuthPhase.Code,
                     email = normalizedEmail,
                     code = "",
-                    notice = "Код отправлен на $normalizedEmail.",
+                    notice = if (ru.lumastack.lumawork.BuildConfig.LOCAL_ONLY) null
+                    else "Код отправлен на $normalizedEmail.",
                 )
             }
         } catch (error: CancellationException) {

@@ -1,5 +1,7 @@
 package ru.lumastack.lumawork.data.feedback
 
+import ru.lumastack.lumawork.appHttpBuilder
+
 import android.content.Context
 import android.os.Build
 import android.util.Base64
@@ -52,7 +54,7 @@ data class FeedbackImage(val name:String,val bytes:ByteArray)
 sealed class FeedbackFailure(message:String,cause:Throwable?=null):Exception(message,cause){class Network(cause:IOException):FeedbackFailure("Не удалось подключиться к обратной связи.",cause);data object Unauthorized:FeedbackFailure("Сессия приложения «Инженер» истекла.");class Http(status:Int):FeedbackFailure("Не удалось выполнить действие с обращением. Попробуйте ещё раз.");data object InvalidResponse:FeedbackFailure("Не удалось загрузить обращения.")}
 interface FeedbackApi{suspend fun messages(token:String,admin:Boolean=false):List<FeedbackMessage>;suspend fun submit(token:String,draft:FeedbackDraft,images:List<FeedbackImage>):FeedbackMessage;suspend fun add(token:String,id:String,text:String):FeedbackMessage;suspend fun attachment(token:String,reportId:String,attachmentId:String,admin:Boolean=false):ByteArray;suspend fun updateAdmin(token:String,id:String,status:FeedbackStatus,priority:FeedbackPriority,note:String):FeedbackMessage;suspend fun retryEmail(token:String,id:String)}
 
-class OkHttpFeedbackApi(private val origin:String,private val json:Json,private val client:OkHttpClient=OkHttpClient.Builder().connectTimeout(15,TimeUnit.SECONDS).readTimeout(60,TimeUnit.SECONDS).build()):FeedbackApi{
+class OkHttpFeedbackApi(private val origin:String,private val json:Json,private val client:OkHttpClient=appHttpBuilder().connectTimeout(15,TimeUnit.SECONDS).readTimeout(60,TimeUnit.SECONDS).build()):FeedbackApi{
     override suspend fun messages(token:String,admin:Boolean)=decode<MessagesEnvelope>(request(if(admin)"/api/v2/admin/feedback" else "/api/v2/feedback",token)).messages
     override suspend fun submit(token:String,draft:FeedbackDraft,images:List<FeedbackImage>):FeedbackMessage{val payload=FeedbackCreatePayload(draft.clientRequestId,draft.kind,draft.title.trim(),draft.message.trim(),draft.reproductionSteps.trim().ifBlank{null},draft.expectedResult.trim().ifBlank{null},draft.areaCodes.sorted(),draft.otherArea.trim().takeIf{"other" in draft.areaCodes&&it.isNotBlank()},draft.impact,draft.frequency,DeviceInfo(Build.MODEL,"Android ${Build.VERSION.RELEASE}","${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",Locale.getDefault().displayLanguage,TimeZone.getDefault().id,Instant.now().toString()),draft.resubmittedFromId);val created=decode<MessageEnvelope>(request("/api/v2/feedback",token,"POST",json.encodeToString(payload))).message;images.take(4).forEach{upload(token,created.id,it)};return decode<MessageEnvelope>(request("/api/v2/feedback/${created.id}/submit",token,"POST","{}")).message}
     override suspend fun add(token:String,id:String,text:String)=decode<MessageEnvelope>(request("/api/v2/feedback/$id/additions",token,"POST",json.encodeToString(AdditionPayload(text.trim())))).message

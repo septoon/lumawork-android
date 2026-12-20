@@ -22,6 +22,7 @@ captures/
 *.[yY][aA][mM][lL]
 *.[yY][mM][lL]
 *.[jJ][sS][oO][nN]
+!/app/src/main/resources/crimea-localities.json
 *.graphql
 *.gql
 *.proto

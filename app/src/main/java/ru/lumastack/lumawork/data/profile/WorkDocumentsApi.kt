@@ -1,5 +1,7 @@
 package ru.lumastack.lumawork.data.profile
 
+import ru.lumastack.lumawork.appHttpBuilder
+
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.util.Base64
@@ -44,7 +46,7 @@ sealed class WorkDocumentsFailure(message: String) : Exception(message) {
 class OkHttpWorkDocumentsApi(
     baseOrigin: String,
     private val json: Json,
-    private val client: OkHttpClient = OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS)
+    private val client: OkHttpClient = appHttpBuilder().connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS).writeTimeout(30, TimeUnit.SECONDS).build(),
 ) : WorkDocumentsApi {
     private val origin = baseOrigin.trimEnd('/').toHttpUrl()

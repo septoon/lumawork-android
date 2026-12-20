@@ -1,5 +1,7 @@
 package ru.lumastack.lumawork.data.ftp
 
+import ru.lumastack.lumawork.appHttpBuilder
+
 import ru.lumastack.lumawork.data.simpleone.SimpleOneAccess
 import android.content.Context
 import java.io.File
@@ -62,7 +64,7 @@ interface FtpApi {
 class OkHttpFtpApi(
     origin: String,
     private val json: Json,
-    private val client: OkHttpClient = OkHttpClient.Builder()
+    private val client: OkHttpClient = appHttpBuilder()
         .connectTimeout(15, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true).build(),
 ) : FtpApi {

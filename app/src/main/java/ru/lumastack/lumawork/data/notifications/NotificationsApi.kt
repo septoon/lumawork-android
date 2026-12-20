@@ -1,5 +1,7 @@
 package ru.lumastack.lumawork.data.notifications
 
+import ru.lumastack.lumawork.appHttpBuilder
+
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
@@ -30,7 +32,7 @@ class NotificationsFailure(message: String) : Exception(message)
 class OkHttpNotificationsApi(
     baseOrigin: String,
     private val json: Json = Json { ignoreUnknownKeys = true; encodeDefaults = true; explicitNulls = false },
-    private val client: OkHttpClient = OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS)
+    private val client: OkHttpClient = appHttpBuilder().connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS).callTimeout(45, TimeUnit.SECONDS).build(),
 ) : NotificationsApi {
     private val origin = baseOrigin.trimEnd('/').toHttpUrl()

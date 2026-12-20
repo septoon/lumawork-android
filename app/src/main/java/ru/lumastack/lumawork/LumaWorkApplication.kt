@@ -60,12 +60,15 @@ import ru.lumastack.lumawork.data.admin.AdminRepository
 import ru.lumastack.lumawork.data.admin.FileAdminCache
 import ru.lumastack.lumawork.data.admin.OkHttpAdminApi
 
-class LumaWorkApplication : Application() {
+open class LumaWorkApplication : Application() {
     // Activity startup awaits this on IO; background services share the same instance.
-    val container: AppContainer by lazy { AppContainer(this) }
+    val container: AppContainer by lazy(::createContainer)
+
+    protected open fun createContainer(): AppContainer = AppContainer(this)
 
     override fun onCreate() {
         super.onCreate()
+        if (BuildConfig.LOCAL_ONLY) return
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try { container.ftpTransfers.revokeUnauthorized(); if (container.ftpTransfers.hasPendingFolderCopies()) FtpTransferJobService.schedule(this@LumaWorkApplication) }
             catch (_: Exception) { /* The FTP screen reports cache errors when opened. */ }
@@ -73,7 +76,11 @@ class LumaWorkApplication : Application() {
     }
 }
 
-class AppContainer(private val application: Application) {
+class AppContainer(
+    private val application: Application,
+    simpleOneOverride: ru.lumastack.lumawork.data.simpleone.SimpleOneApi? = null,
+    ftpOverride: ru.lumastack.lumawork.data.ftp.FtpTransferGateway? = null,
+) {
     private val protectedWorkScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val json = Json {
         ignoreUnknownKeys = true
@@ -112,11 +119,11 @@ class AppContainer(private val application: Application) {
     val simpleOneAccess: ru.lumastack.lumawork.data.simpleone.SimpleOneAccess = ru.lumastack.lumawork.data.simpleone.SimpleOneAccess(
         { authRepository.session?.user?.id }, simpleOneSessionStore::read, simpleOneSessionStore::clear,
     )
-    fun protectedHttpClient(readSeconds: Long = 60) = okhttp3.OkHttpClient.Builder()
+    fun protectedHttpClient(readSeconds: Long = 60) = appHttpBuilder()
         .connectTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
         .readTimeout(readSeconds, java.util.concurrent.TimeUnit.SECONDS)
         .followRedirects(false).followSslRedirects(false)
-        .addInterceptor(ru.lumastack.lumawork.data.simpleone.SimpleOneAccessInterceptor(simpleOneAccess)).build()
+        .apply { interceptors().add(0, ru.lumastack.lumawork.data.simpleone.SimpleOneAccessInterceptor(simpleOneAccess)) }.build()
 
     private fun personalState(collection: String) = ru.lumastack.lumawork.data.personal.PersonalStateRepository(
         collection, ru.lumastack.lumawork.data.personal.FilePersonalStateCache(application, json, collection),
@@ -134,7 +141,7 @@ class AppContainer(private val application: Application) {
     )
 
     internal val ftpTransferGateway = AndroidFtpTransferGateway(application, BuildConfig.API_ORIGIN, simpleOneAccess)
-    val ftpTransfers = FtpTransfers(FileFtpTransferStore(application, json), ftpTransferGateway, simpleOneAccess)
+    val ftpTransfers = FtpTransfers(FileFtpTransferStore(application, json), ftpOverride ?: ftpTransferGateway, simpleOneAccess)
     val ftpRepository = FtpRepository(
         api = OkHttpFtpApi(BuildConfig.API_ORIGIN, json, protectedHttpClient()),
         cache = FileFtpCache(application, json),
@@ -164,7 +171,7 @@ class AppContainer(private val application: Application) {
         cache = FileAdminCache(application, json),
     )
 
-    private val simpleOneApi = OkHttpSimpleOneApi(BuildConfig.SIMPLEONE_API_ORIGIN, json = json)
+    private val simpleOneApi = simpleOneOverride ?: OkHttpSimpleOneApi(BuildConfig.SIMPLEONE_API_ORIGIN, json = json)
 
     private fun statisticsIdentity(): StatisticsIdentity? {
         val session = authRepository.session ?: return null

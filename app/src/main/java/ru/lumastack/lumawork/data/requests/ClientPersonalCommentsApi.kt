@@ -1,5 +1,7 @@
 package ru.lumastack.lumawork.data.requests
 
+import ru.lumastack.lumawork.appHttpBuilder
+
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
@@ -43,7 +45,7 @@ sealed class ClientPersonalCommentsFailure(message: String, cause: Throwable? = 
 class OkHttpClientPersonalCommentsApi(
     baseOrigin: String,
     private val json: Json,
-    private val client: OkHttpClient = OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS)
+    private val client: OkHttpClient = appHttpBuilder().connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS).writeTimeout(20, TimeUnit.SECONDS).build(),
 ) : ClientPersonalCommentsApi {
     private val responseJson = Json(json) { coerceInputValues = true }

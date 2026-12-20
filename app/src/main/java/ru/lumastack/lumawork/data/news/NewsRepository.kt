@@ -1,5 +1,7 @@
 package ru.lumastack.lumawork.data.news
 
+import ru.lumastack.lumawork.appHttpBuilder
+
 import android.content.Context
 import android.util.AtomicFile
 import java.io.File
@@ -62,7 +64,7 @@ class NewsRepository internal constructor(
 ) {
     constructor(context: Context, origin: String, session: AppSession) : this(
         File(context.applicationContext.noBackupFilesDir, "news-reader"), origin, session,
-        OkHttpClient.Builder().followRedirects(false).followSslRedirects(false).build()
+        appHttpBuilder().followRedirects(false).followSslRedirects(false).build()
     )
 
     private val directory = File(storageRoot, digest(session.user.id))

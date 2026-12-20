@@ -1,5 +1,7 @@
 package ru.lumastack.lumawork.data.auto
 
+import ru.lumastack.lumawork.appHttpBuilder
+
 import java.io.IOException
 import java.util.UUID
 import java.util.Base64
@@ -50,7 +52,7 @@ sealed class AutoFailure(message: String, cause: Throwable? = null) : Exception(
 class OkHttpAutoApi(
     baseOrigin: String,
     private val json: Json,
-    private val client: OkHttpClient = OkHttpClient.Builder()
+    private val client: OkHttpClient = appHttpBuilder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)

@@ -15,6 +15,15 @@ import androidx.compose.ui.window.DialogProperties
 @android.annotation.SuppressLint("SetJavaScriptEnabled")
 @Composable
 internal fun RequestsBrowser(url: String, authKey: String, onDismiss: () -> Unit) {
+    if (ru.lumastack.lumawork.BuildConfig.LOCAL_ONLY) {
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text("Страница SimpleOne") },
+            text = { Text("Внешний экран доступен только вне учебной сборки.") },
+            confirmButton = { TextButton(onClick = onDismiss) { Text("Закрыть") } },
+        )
+        return
+    }
     var view by remember { mutableStateOf<WebView?>(null) }
     var active by remember { mutableStateOf(true) }
     var loading by remember { mutableStateOf(true) }

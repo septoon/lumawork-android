@@ -55,6 +55,8 @@ import ru.lumastack.lumawork.ui.shell.AppHeaderSegments
 import ru.lumastack.lumawork.ui.shell.AppHeaderActions
 import ru.lumastack.lumawork.ui.theme.AppCard
 
+internal val LocalGroupArchiveRegion = androidx.compose.runtime.staticCompositionLocalOf<CoordinationRegion?> { null }
+
 @Composable
 fun CoordinationRoute(ownerUserId: String, startOffline: Boolean, simpleOneState: SimpleOneUiState,
     coordinationRepository: CoordinationRepository, simpleOneRepository: SimpleOneRepository, widthClass: AppWidthClass,
@@ -73,7 +75,7 @@ private fun CoordinationRouteContent(owner: String, offline: Boolean, simpleOne:
     val model: CoordinationViewModel = viewModel(key = "coordination-$owner-$offline", factory = CoordinationViewModel.factory(repository, simpleOneRepository, owner, offline))
     val state by model.state.collectAsStateWithLifecycle()
     val archive = repository.groupClosedRepository
-    val profileRegion = coordinationRegionForProfileCity(session?.user?.profile?.city)
+    val profileRegion = LocalGroupArchiveRegion.current ?: coordinationRegionForProfileCity(session?.user?.profile?.city)
     val unscopedArchiveState = archive?.state?.collectAsStateWithLifecycle()?.value
     val archiveState = unscopedArchiveState?.takeIf { it.ownerUserId == owner && it.simpleOneUserId == simpleOne.snapshot.currentUser?.sysId && it.region == profileRegion } ?: GroupClosedRequestsState()
     val context = LocalContext.current

@@ -1,5 +1,7 @@
 package ru.lumastack.lumawork.data.route
 
+import ru.lumastack.lumawork.appHttpBuilder
+
 import java.io.IOException
 import java.time.YearMonth
 import java.util.concurrent.TimeUnit
@@ -351,7 +353,7 @@ class OkHttpRouteApi(
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val defaultJson = Json { ignoreUnknownKeys = true }
 
-        private fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
+        private fun defaultClient(): OkHttpClient = appHttpBuilder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
             .writeTimeout(20, TimeUnit.SECONDS)

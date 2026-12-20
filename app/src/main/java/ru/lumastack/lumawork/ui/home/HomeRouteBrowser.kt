@@ -17,6 +17,15 @@ import androidx.core.net.toUri
 @android.annotation.SuppressLint("SetJavaScriptEnabled")
 @Composable
 internal fun HomeRouteBrowser(url: String, onDismiss: () -> Unit) {
+    if (ru.lumastack.lumawork.BuildConfig.LOCAL_ONLY) {
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text("Яндекс Карты") },
+            text = { Text("Внешний экран доступен только вне учебной сборки.") },
+            confirmButton = { TextButton(onClick = onDismiss) { Text("Закрыть") } },
+        )
+        return
+    }
     val context = LocalContext.current
     var error by remember { mutableStateOf<String?>(null) }
     var webView by remember { mutableStateOf<android.webkit.WebView?>(null) }

@@ -1,5 +1,7 @@
 package ru.lumastack.lumawork.data.gsm
 
+import ru.lumastack.lumawork.appHttpBuilder
+
 import java.io.IOException
 import java.time.YearMonth
 import java.util.concurrent.TimeUnit
@@ -50,7 +52,7 @@ sealed class GsmProfileFailure(message: String) : Exception(message) {
 class OkHttpGsmProfileApi(
     baseOrigin: String,
     private val json: Json,
-    private val client: OkHttpClient = OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS)
+    private val client: OkHttpClient = appHttpBuilder().connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS).writeTimeout(30, TimeUnit.SECONDS).build(),
 ) : GsmProfileApi {
     private val origin = baseOrigin.trimEnd('/')

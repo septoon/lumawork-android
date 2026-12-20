@@ -1,5 +1,7 @@
 package ru.lumastack.lumawork.data.admin
 
+import ru.lumastack.lumawork.appHttpBuilder
+
 import android.content.Context
 import android.util.Base64
 import java.io.File
@@ -56,7 +58,7 @@ interface AdminApi{suspend fun overview(token:String):AdminOverview;suspend fun 
     suspend fun gsmWinterCoefficient(token: String): AdminGsmWinterCoefficient = throw AdminFailure.InvalidResponse
     suspend fun setGsmWinterCoefficient(token: String, value: AdminGsmWinterCoefficient): AdminGsmWinterCoefficient = throw AdminFailure.InvalidResponse
     suspend fun gsmFile(token:String):ByteArray = ByteArray(0);suspend fun replaceGsm(token:String,fileName:String,expectedSha256:String,bytes:ByteArray):AdminGsmChunkResult = AdminGsmChunkResult()}
-class OkHttpAdminApi(private val origin:String,private val json:Json,private val client:OkHttpClient=OkHttpClient.Builder().connectTimeout(15,TimeUnit.SECONDS).readTimeout(120,TimeUnit.SECONDS).build()):AdminApi{
+class OkHttpAdminApi(private val origin:String,private val json:Json,private val client:OkHttpClient=appHttpBuilder().connectTimeout(15,TimeUnit.SECONDS).readTimeout(120,TimeUnit.SECONDS).build()):AdminApi{
     override suspend fun overview(token:String):AdminOverview{val body=executeText(request("/api/v2/admin/overview",token));return runCatching{json.decodeFromString<AdminOverview>(body)}.getOrElse{val e=runCatching{json.decodeFromString<OverviewEnvelope>(body)}.getOrElse{throw AdminFailure.InvalidResponse};e.overview?:e.data?:throw AdminFailure.InvalidResponse}}
     override suspend fun users(token:String)=decode<UsersEnvelope>(request("/api/v2/admin/users",token)).users
     override suspend fun block(token:String,id:String,blockedUntil:String?)=decodeUser(executeText(request("/api/v2/admin/users/$id/block",token,"POST",json.encodeToString(BlockPayload(blockedUntil)))))

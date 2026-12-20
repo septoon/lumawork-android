@@ -63,6 +63,7 @@ android {
         versionCode = releaseVersionCode
         versionName = releaseVersionName
 
+        buildConfigField("boolean", "LOCAL_ONLY", "false")
         buildConfigField("String", "FUEL_ARCHIVE_OWNER_EMAIL", buildConfigString(fuelArchiveOwnerEmail))
         buildConfigField("String", "API_ORIGIN", "\"https://api.work.lumastack.ru\"")
         buildConfigField("String", "SIMPLEONE_API_ORIGIN", "\"https://sd.servionica.ru/v1\"")
@@ -88,6 +89,19 @@ android {
     }
 
     buildTypes {
+        create("demo") {
+            initWith(getByName("debug"))
+            applicationIdSuffix = ".demo"
+            versionNameSuffix = "-demo"
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += "debug"
+            buildConfigField("boolean", "LOCAL_ONLY", "true")
+            buildConfigField("String", "API_ORIGIN", buildConfigString("https://engineer-demo.invalid"))
+            buildConfigField("String", "SIMPLEONE_API_ORIGIN", buildConfigString("https://simpleone-demo.invalid"))
+            buildConfigField("String", "FUEL_ARCHIVE_OWNER_EMAIL", buildConfigString("demo@example.invalid"))
+            buildConfigField("String", "LUMAWORK_SPEED_TEST_URL", buildConfigString(""))
+            requestsConfigKeys.forEach { key -> buildConfigField("String", key, buildConfigString("")) }
+        }
         release {
             buildConfigField(
                 "String", "LUMAWORK_SPEED_TEST_URL",
