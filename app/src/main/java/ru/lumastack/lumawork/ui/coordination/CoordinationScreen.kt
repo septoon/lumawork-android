@@ -1,5 +1,6 @@
 package ru.lumastack.lumawork.ui.coordination
 
+import ru.lumastack.lumawork.ui.requests.requestAddressActions
 import ru.lumastack.lumawork.ui.requests.RequestTypeIcons
 import ru.lumastack.lumawork.ui.theme.AppContentHorizontalPadding
 import android.content.ClipData
@@ -372,7 +373,7 @@ private fun CoordinationRequestCard(request: SimpleOneRequest, loading: Boolean,
             } }
             if (data.address.isNotBlank()) { HorizontalDivider(); Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
                 Icon(Icons.Default.LocationOn, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text("Адрес: ${data.address}", style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text("Адрес: ${data.address}", Modifier.requestAddressActions(data.address), style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
             } }
         }
     }

@@ -1,5 +1,7 @@
 package ru.lumastack.lumawork.domain.simpleone
 
+import ru.lumastack.lumawork.domain.requests.closedAddress
+import ru.lumastack.lumawork.domain.requests.normalizedClosedAddress
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.Duration
@@ -92,7 +94,7 @@ data class SimpleOneRequest(
             clientServiceParent,
             clientService,
             requestType,
-            address,
+            normalizedClosedAddress(closedAddress()),
             customer,
             deadline,
             resolvedAt,

@@ -63,7 +63,15 @@ fun closedRequestTypeTitle(raw: String): String = when (raw.trim().substringBefo
 fun SimpleOneRequest.closedRequestType(): String = requestType.ifBlank { closedTableValue("Тип заявки") }
 fun SimpleOneRequest.closedTerminalId(): String = terminalId.ifBlank { closedTableValue("ID терминал", "ID терминала") }
 fun SimpleOneRequest.closedCustomer(): String = customer.ifBlank { closedTableValue("Заказчик") }
-fun SimpleOneRequest.closedAddress(): String = address.ifBlank { closedTableValue("Адрес установки терминала", "Адрес") }
+fun SimpleOneRequest.closedAddress(): String = address.ifBlank {
+    closedTableValue("Адрес установки терминала", "Адрес ТСП", "Адрес").ifBlank {
+        if (description.contains("адрес", true) || additionalInformation.contains("адрес", true)) {
+            val info = requestInformation(this)
+            listOf("Адрес установки терминала", "Адрес ТСП", "Адрес")
+                .firstNotNullOfOrNull { info[normalizedClientCommentScope(it)] }.orEmpty()
+        } else ""
+    }
+}
 fun SimpleOneRequest.closedClosureCode(): String = closureCode.ifBlank { closedTableValue("Код закрытия") }
 
 fun SimpleOneRequest.closedStatusTitle(): String {
@@ -158,11 +166,101 @@ fun closedRequestsDayTitle(day: LocalDate?, fallback: String = "", today: LocalD
     else -> day.format(DateTimeFormatter.ofPattern("d MMMM yyyy", CLOSED_RUSSIAN_LOCALE))
 }
 
-fun normalizedClosedAddress(raw: String): String {
-    val trimmed = raw.trim()
-    val index = listOf("Алушта", "Ялта", "Севастополь", "Симферополь", "Джанкой")
-        .map { trimmed.indexOf(it, ignoreCase = true) }.filter { it >= 0 }.minOrNull() ?: return trimmed
-    return trimmed.substring(index).replace(Regex("\\s*,\\s*"), ", ")
+@kotlinx.serialization.Serializable
+private data class Locality(
+    val oktmo: String, val region: String, val name: String, val nameKey: String,
+    val municipality: String, val adminCenter: String,
+)
+
+@kotlinx.serialization.Serializable
+private data class LocalityDirectory(val localities: List<Locality>)
+
+private val localitiesByName by lazy {
+    val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+    val entries = LocalityDirectory::class.java.getResourceAsStream("/crimea-localities.json")
+        ?.bufferedReader()?.use { json.decodeFromString<LocalityDirectory>(it.readText()).localities }.orEmpty()
+    val index = mutableMapOf<String, MutableMap<String, Locality>>()
+    for (entry in entries) {
+        for (alias in listOf(entry.name, entry.nameKey)) {
+            index.getOrPut(localityKey(alias)) { mutableMapOf() }[entry.oktmo] = entry
+        }
+    }
+    index.mapValues { it.value.values.toList() }
+}
+
+private val ROUTE_CITIES = listOf("Алушта", "Ялта", "Севастополь", "Симферополь", "Джанкой")
+private val localityPrefix = Regex("""^(?:(?:г|с|п|пгт|пос)\.\s*|(?:город|г|село|с|п|пгт|поселок|пос)\s+)""")
+private val districtWords = Regex("""(?:^|\s)(?:муниципальный|городской|округ|район|р-н|г\.о\.|город-курорт|город)(?=\s|$)""")
+private val postcode = Regex("""\d{6}""")
+private val addressSpaces = Regex("""[\s\p{Z}]+""")
+private fun localityKey(value: String) = value.lowercase().replace('ё', 'е')
+private val districtMarker = Regex("""(?:^|\s)(округ|район|р-н|г\.о\.)(?:\s|$)""")
+private fun district(value: String): String {
+    val key = localityKey(value)
+    return if (districtMarker.containsMatchIn(key)) key.replace(districtWords, "").trim() else key
+}
+
+fun normalizedClosedAddress(raw: String, forMap: Boolean = false): String {
+    val parts = raw.split(',').map { it.trim().replace(addressSpaces, " ") }.filter(String::isNotEmpty)
+    var region: String? = null
+    var districtKey: String? = null
+    var center: String? = null
+    var result: String? = null
+    var mapRegion: String? = null
+    var tail = 0
+    for ((i, part) in parts.withIndex()) {
+        val component = localityKey(part)
+        if (component.matches(postcode) || component == "россия" || component == "рф") continue
+        if (component in listOf("республика крым", "крым", "респ. крым", "респ крым", "крым респ")) {
+            region = "крым"
+            continue
+        }
+        val key = component.replace(localityPrefix, "")
+        if (key == "севастополь") {
+            region = key
+            result = "Севастополь"
+            tail = i + 1
+            continue
+        }
+        if (component.startsWith("ул.") || component.startsWith("ул ") || component.startsWith("улица ")) break
+        val area = district(component)
+        if (area != component) {
+            districtKey = area
+            continue
+        }
+        // A district may also follow the settlement, before the street.
+        val next = localityKey(parts.getOrNull(i + 1).orEmpty())
+        val nextArea = district(next)
+        val follows = nextArea != next && !next.startsWith("ул")
+        val areaKey = if (follows) nextArea else districtKey
+        // Only whole components in the locality prefix can match. Keep the remaining suffix intact.
+        val entry = localitiesByName[key].orEmpty().singleOrNull {
+            (region == null || localityKey(it.region) == region) &&
+                (areaKey == null || district(it.municipality) == areaKey) &&
+                (center == null || localityKey(it.adminCenter) == center)
+        }
+        val city = ROUTE_CITIES.firstOrNull { localityKey(it) == key }
+        if (entry != null) {
+            center = localityKey(entry.adminCenter)
+            result = if (center == key) entry.name else entry.adminCenter + ", " + entry.name
+            tail = i + if (follows) 2 else 1
+            if (center != key) {
+                mapRegion = entry.region
+                break
+            }
+            if (entry.region == "Севастополь") mapRegion = entry.region
+        } else if (localitiesByName[next].orEmpty().any { localityKey(it.adminCenter) == key }) {
+            // The following settlement identifies an otherwise ambiguous administrative center.
+            center = key
+        } else if (city != null) {
+            center = key
+            result = city
+            tail = i + 1
+        } else break
+    }
+    if (result == null) return parts.joinToString(", ")
+    val prefix = if (forMap) listOfNotNull(mapRegion, result) else listOf(result)
+    return (prefix + parts.drop(tail)).joinToString(", ")
 }
 
 private val CLOSED_RUSSIAN_LOCALE = Locale.forLanguageTag("ru-RU")

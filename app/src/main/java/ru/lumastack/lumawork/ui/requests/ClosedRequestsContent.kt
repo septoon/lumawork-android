@@ -238,7 +238,8 @@ private fun ClosedRequestCard(
             request.closedAddress().takeIf { it.isNotBlank() }?.let {
                 Column {
                     Text("Адрес", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(normalizedClosedAddress(it), style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, lineHeight = 18.sp), fontWeight = FontWeight.SemiBold)
+                    val address = remember(it) { normalizedClosedAddress(it) }
+                    Text(address, Modifier.requestAddressActions(address), style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, lineHeight = 18.sp), fontWeight = FontWeight.SemiBold)
                 }
             }
         }

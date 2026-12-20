@@ -1,5 +1,6 @@
 package ru.lumastack.lumawork.domain.route
 
+import ru.lumastack.lumawork.domain.requests.normalizedClosedAddress
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import ru.lumastack.lumawork.domain.model.UserProfile
@@ -254,23 +255,14 @@ fun importActiveRequests(
     )
 }
 
-fun normalizeRouteAddress(value: String): String {
-    val trimmed = value.trim()
-    val cityIndex = ROUTE_CITIES.map { city -> trimmed.indexOf(city, ignoreCase = true) }
-        .filter { it >= 0 }
-        .minOrNull()
-    val fromCity = cityIndex?.let(trimmed::substring) ?: trimmed
-    return fromCity.replace(ROUTE_COMMA_SPACING, ", ").trim()
-}
+fun normalizeRouteAddress(value: String): String =
+    normalizedClosedAddress(value)
 
 private fun String?.clean(): String? = this?.trim()?.ifBlank { null }
 
-private val ROUTE_CITIES = listOf("Алушта", "Ялта", "Севастополь", "Симферополь", "Джанкой")
-private val ROUTE_COMMA_SPACING = Regex("\\s*,\\s*")
-
 fun makeYandexRouteUrl(addresses: List<String>): String? {
-    val points = addresses.map { it.trim().replace(ROUTE_COMMA_SPACING, ", ") }.filter(String::isNotBlank)
-        .map { address -> if (ROUTE_CITIES.any { address.contains(it, ignoreCase = true) } || hasRouteCity(address)) address else "Алушта, $address" }
+    val points = addresses.map { normalizedClosedAddress(it, forMap = true) }.filter(String::isNotBlank)
+        .map { address -> if (address.first().isDigit() || hasRouteCity(address)) address else "Алушта, $address" }
     if (points.size < 2) return null
     fun encode(value: String) = java.net.URLEncoder.encode(value, "UTF-8").replace("+", "%20")
     return "https://yandex.ru/maps/?rtext=${encode(points.joinToString("~"))}&rtt=auto&routes%5Bavoid%5D=unpaved%2Cpoor_condition"

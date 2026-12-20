@@ -1,5 +1,6 @@
 package ru.lumastack.lumawork.ui.coordination
 
+import ru.lumastack.lumawork.ui.requests.requestAddressActions
 import ru.lumastack.lumawork.ui.theme.AppContentHorizontalPadding
 import android.content.Context
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -139,7 +140,8 @@ private fun GroupClosedRequestCard(item: ClosedRequestsItem, open: () -> Unit, c
                 record.closedCustomer().takeIf(String::isNotBlank)?.let { GroupClosedField("Заказчик", it) }
                 record.closedAddress().takeIf(String::isNotBlank)?.let { address -> Column {
                     Text("Адрес", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(normalizedClosedAddress(address), style = MaterialTheme.typography.bodyMedium)
+                    val displayAddress = normalizedClosedAddress(address)
+                    Text(displayAddress, Modifier.requestAddressActions(displayAddress), style = MaterialTheme.typography.bodyMedium)
                 } }
             }
             record.closedTerminalId().takeIf(String::isNotBlank)?.let { terminal ->

@@ -67,6 +67,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import ru.lumastack.lumawork.domain.requests.normalizedClosedAddress
 import ru.lumastack.lumawork.BuildConfig
 import ru.lumastack.lumawork.data.requests.RequestReferenceApi
 import ru.lumastack.lumawork.data.simpleone.SimpleOneRepository
@@ -126,7 +127,6 @@ internal fun RequestsDetailContent(request: SimpleOneRequest, state: SimpleOneUi
     LaunchedEffect(copyFeedbackRevision) {
         if (copyFeedbackRevision > 0) copySnackbar.showSnackbar("Ткст скопирован")
     }
-    var map by rememberSaveable(request.id) { mutableStateOf<String?>(null) }
     var companyTIN by rememberSaveable(request.id) { mutableStateOf<String?>(null) }
     var historyPresented by rememberSaveable(request.id) { mutableStateOf(false) }
     val historyTerminal = request.terminalId.ifBlank { data.value("ID терминал", "ID терминала") }
@@ -171,7 +171,6 @@ internal fun RequestsDetailContent(request: SimpleOneRequest, state: SimpleOneUi
             bottomPadding = if (showsEquipment) 80.dp else 14.dp,
             personalComment = commentContent, onFieldClick = { field ->
                 when (field.title) {
-                    "Адрес" -> map = "https://yandex.ru/maps/".toHttpUrl().newBuilder().addQueryParameter("text", field.value).addQueryParameter("z", "16").build().toString()
                     "ИНН ТСП" -> companyTIN = normalizedClientCommentTIN(field.value).takeIf(String::isNotEmpty)
                     else -> copy(field.value)
                 }
@@ -234,7 +233,6 @@ internal fun RequestsDetailContent(request: SimpleOneRequest, state: SimpleOneUi
         sessionFingerprint = state.snapshot.sessionFingerprint, repository = repository,
         offline = state.isOffline, authorized = state.isAuthorized, onDismiss = { historyPresented = false },
     )
-    map?.let { HomeRouteBrowser(it) { map = null } }
     browser?.let { (url, auth) -> RequestsBrowser(url, auth) { browser = null; actions.onOpenRequest(request) } }
     companyTIN?.let { CompanyLookupDialog(it, session, reference, state.isOffline) { companyTIN = null } }
 }
@@ -345,7 +343,8 @@ private fun RequestDetailsSection(requestID: String, section: RequestDetailSecti
                         }
                         val text: @Composable () -> Unit = {
                             Text(field.value, style = MaterialTheme.typography.bodyLarge, fontSize = 18.sp, fontWeight = FontWeight.Medium,
-                                modifier = if (link) Modifier.fillMaxWidth().combinedClickable(onClick = { onFieldClick(field) },
+                                modifier = if (field.title == "Адрес") Modifier.fillMaxWidth().requestAddressActions(field.value)
+                                else if (link) Modifier.fillMaxWidth().combinedClickable(onClick = { onFieldClick(field) },
                                     onLongClick = { onCopy(field.value) }) else Modifier,
                                 textDecoration = if (link) TextDecoration.Underline else null,
                                 color = if (link) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
@@ -555,4 +554,37 @@ internal object RequestDetailIcons {
             fill = null, stroke = androidx.compose.ui.graphics.SolidColor(Color.Black), strokeLineWidth = 1.8f,
             strokeLineCap = androidx.compose.ui.graphics.StrokeCap.Round, strokeLineJoin = androidx.compose.ui.graphics.StrokeJoin.Round)
     }.build()
+}
+
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+internal fun Modifier.requestAddressActions(address: String): Modifier {
+    if (address.isBlank()) return this
+    val context = LocalContext.current
+    var copied by remember(address) { mutableStateOf(false) }
+    if (copied) {
+        androidx.compose.ui.window.Popup(alignment = Alignment.TopCenter) {
+            Snackbar(Modifier.padding(12.dp)) { Text("Адрес скопирован") }
+        }
+        LaunchedEffect(address) {
+            kotlinx.coroutines.delay(1800)
+            copied = false
+        }
+    }
+    var showMap by remember(address) { mutableStateOf(false) }
+    if (showMap) {
+        val url = "https://yandex.ru/maps/".toHttpUrl().newBuilder()
+            .addQueryParameter("text", normalizedClosedAddress(address, forMap = true)).addQueryParameter("z", "16").build()
+        HomeRouteBrowser(url.toString()) { showMap = false }
+    }
+    return combinedClickable(
+        onClickLabel = "Скопировать адрес",
+        onClick = {
+            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText("Адрес", address))
+            copied = true
+        },
+        onLongClickLabel = "Открыть Яндекс Карты",
+        onLongClick = { showMap = true },
+    )
 }

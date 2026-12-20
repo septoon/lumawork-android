@@ -1,11 +1,65 @@
 package ru.lumastack.lumawork.domain.requests
 
 import java.time.LocalDate
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.*
 import org.junit.Test
 import ru.lumastack.lumawork.domain.simpleone.SimpleOneRequest
 
 class ClosedRequestsQueryTest {
+    @Test fun fullLocalityDirectory() {
+        val json = javaClass.getResourceAsStream("/crimea-localities.json")!!.bufferedReader().use { it.readText() }
+        val rows = Json.parseToJsonElement(json).jsonObject.getValue("localities").jsonArray
+        assertEquals(1061, rows.size)
+        for (row in rows) {
+            fun field(key: String) = row.jsonObject.getValue(key).jsonPrimitive.content
+            val name = field("name")
+            val center = field("adminCenter")
+            val region = field("region")
+            val raw = listOf(region, field("municipality"), name, "ул. Ялта", "17/2А").joinToString(", ")
+            val expected = listOf(center, name).distinct().joinToString(", ") + ", ул. Ялта, 17/2А"
+            assertEquals(raw, expected, normalizedClosedAddress(raw))
+            assertEquals(expected, normalizedClosedAddress(expected))
+            if (name != center) assertEquals("$region, $expected", normalizedClosedAddress(expected, forMap = true))
+        }
+    }
+
+    @Test fun offlineLocalities() {
+        val cases = listOf(
+            "298520,Республика Крым,Малореченское,ул. Садовая, 17" to "Алушта, Малореченское, ул. Садовая, 17",
+            "г.Алушта, с. МАЛОРЕЧЕНСКОЕ ,ул. Садовая,17/2А, корп. 3,стр. 4" to "Алушта, Малореченское, ул. Садовая, 17/2А, корп. 3, стр. 4",
+            "Кировский р-н,с. Садовое,ул. Мира,1" to "Кировское, Садовое, ул. Мира, 1",
+            "Нижнегорский район,Садовое, ул. Мира,1" to "Нижнегорский, Садовое, ул. Мира, 1",
+            "с. Приветное, муниципальный округ Алушта, ул. Мира,1" to "Алушта, Приветное, ул. Мира, 1",
+            "298520,Республика Крым,Садовое,ул. Мира,1" to "298520, Республика Крым, Садовое, ул. Мира, 1",
+            "298520,Неизвестное,, ул. Ялта,1" to "298520, Неизвестное, ул. Ялта, 1",
+            "ул. Алушта,Малореченское,1" to "ул. Алушта, Малореченское, 1",
+            "Бахчисарайский район, с. Зелёное,ул. Мира,2" to "Бахчисарай, Зеленое, ул. Мира, 2",
+            "г. Севастополь, п. Солнечное,ул. Мира,1" to "Андреевка, Солнечное, ул. Мира, 1",
+            "пгт.   Гурзуф, ул. Мира,1" to "Ялта, Гурзуф, ул. Мира, 1",
+            "299000,г. Ялта,ул. Мира,1" to "Ялта, ул. Мира, 1",
+            "299000,г. Севастополь,ул. Мира,1" to "Севастополь, ул. Мира, 1",
+            "299000,г. Алушта,ул. Мира,1" to "Алушта, ул. Мира, 1",
+            "299000,г. Джанкой,ул. Мира,1" to "Джанкой, ул. Мира, 1",
+            "299000,г. Симферополь,ул. Мира,1" to "Симферополь, ул. Мира, 1",
+        )
+        for ((raw, expected) in cases) {
+            assertEquals(expected, normalizedClosedAddress(raw))
+            assertEquals(expected, normalizedClosedAddress(expected))
+        }
+        val (raw, expected) = cases.first()
+        val request = SimpleOneRequest("1", "REQ", address = raw)
+        assertEquals(expected, RequestDetailsData(request).address)
+        assertTrue(request.searchText.contains("алушта"))
+        assertTrue(prepareClosedRequests(listOf(request)).single().searchText.contains("алушта"))
+        assertEquals("Крым, $expected", normalizedClosedAddress(expected, forMap = true))
+        val url = ru.lumastack.lumawork.domain.route.makeYandexRouteUrl(listOf(raw, "Ялта, Мира, 2"))!!
+        assertTrue(java.net.URLDecoder.decode(url, "UTF-8").contains("Крым, $expected"))
+    }
+
     @Test fun `canonical dates do not scan XLSX fallback columns`() {
         var scans = 0
         val fields = object : Map<String, String> by mapOf("Время регистрации" to "27.10.2026 10:00:00") {

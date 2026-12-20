@@ -48,7 +48,7 @@ class RequestDetailsData(val request: SimpleOneRequest) {
     val terminal = listOf(first(request.terminalId, value("ID терминал", "ID терминала")), value("ID СБП"))
         .flatMap { it.split(',', ';', '\n', '\r') }.map(String::trim).filter(String::isMeaningful).distinctBy { it.lowercase() }.joinToString(", ")
     val tin = first(value("ИНН ТСП"))
-    val address = normalizedClosedAddress(first(request.address, value("Адрес установки терминала", "Адрес ТСП")))
+    val address = normalizedClosedAddress(first(request.address, value("Адрес установки терминала", "Адрес ТСП", "Адрес")))
     val legalName = first(request.customer, value("Заказчик")).replace("OOO", "ООО").replace("OОO", "ООО")
     val type = first(value("Тип заявки"), request.requestType)
     private val deadline = first(value("Предельный срок СУТС"), request.deadline,

@@ -424,7 +424,7 @@ private fun RequestCard(request: SimpleOneRequest, selected: Boolean, onClick: (
         RequestCardInfo("Заказчик", data.legalName.ifBlank { "Информация отсутствует" })
         Column {
             Text("Адрес", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(data.address.ifBlank { "Информация отсутствует" }, style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, lineHeight = 18.sp), fontWeight = FontWeight.SemiBold)
+            Text(data.address.ifBlank { "Информация отсутствует" }, Modifier.requestAddressActions(data.address), style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, lineHeight = 18.sp), fontWeight = FontWeight.SemiBold)
         }
         if (data.terminal.isNotBlank()) RequestTerminalRow(data.terminal, onOpenTerminal)
         if (isHydrating) RequestLoadingTitle(true, text = "Загружаю сведения…", style = MaterialTheme.typography.bodySmall)
@@ -451,7 +451,6 @@ fun SimpleOneRequestDetailContent(
         (context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager)
             .setPrimaryClip(android.content.ClipData.newPlainText("Заявка", value))
     }
-    var map by androidx.compose.runtime.saveable.rememberSaveable(request.id) { mutableStateOf<String?>(null) }
     if (!showBackButton) ru.lumastack.lumawork.ui.shell.AppHeaderActions(title = { RequestLoadingTitle(isLoading) }) {}
     Column(Modifier.fillMaxSize()) {
         if (showBackButton) Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp),
@@ -460,13 +459,8 @@ fun SimpleOneRequestDetailContent(
             RequestLoadingTitle(isLoading, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
             Spacer(Modifier.size(48.dp))
         }
-        RequestDetailsBody(request, data, onCopy = copy, onFieldClick = { field ->
-            if (field.title == "Адрес") map = android.net.Uri.parse("https://yandex.ru/maps/").buildUpon()
-                .appendQueryParameter("text", field.value).appendQueryParameter("z", "16").build().toString()
-            else copy(field.value)
-        }, beforeSections = {
+        RequestDetailsBody(request, data, onCopy = copy, beforeSections = {
             errorMessage?.let { message -> item("detail-error") { Text(message, color = MaterialTheme.colorScheme.error) } }
         })
     }
-    map?.let { ru.lumastack.lumawork.ui.home.HomeRouteBrowser(it) { map = null } }
 }
