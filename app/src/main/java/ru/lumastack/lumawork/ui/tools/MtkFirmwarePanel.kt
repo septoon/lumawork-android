@@ -113,14 +113,19 @@ internal fun MtkFirmwarePanel(state: MtkFirmwareUiState, tools: ToolsUiState, on
         ToolsStepCard(3, "Подключение", colors.blue, decoration = ToolsIcons.usb) {
             ToolsSubpanel(colors.blue) {
                 val target = operation.target
-                FirmwareSummaryRow(if (target?.compatible == true) Icons.Outlined.CheckCircle else ToolsIcons.usb,
+                val verified = operation.phase == MtkInstallPhase.AgentInspected && target?.compatible == true
+                FirmwareSummaryRow(if (verified) Icons.Outlined.CheckCircle else ToolsIcons.usb,
                     when {
                         operation.phase == MtkInstallPhase.VerifyingFiles && !state.serviceRunning -> "Проверка комплекта"
                         waiting && operation.phase == MtkInstallPhase.Permission -> "Ожидается разрешение USB"
                         state.serviceRunning || operation.active && operation.usbPermission -> "Терминал подключён"
                         waiting -> "Ожидание терминала"
-                        target?.compatible == true -> "Терминал проверен"
-                        else -> "Подключите P8 после нажатия Download"
+                        operation.phase == MtkInstallPhase.Inspected -> "USB проверен. Preloader ответил"
+                        verified -> "Терминал проверен. Профиль P8KC подтверждён"
+                        operation.phase == MtkInstallPhase.AgentInspected -> "Профиль P8KC не подтверждён"
+                        operation.phase == MtkInstallPhase.WriteComplete -> "Запись завершена"
+                        operation.phase == MtkInstallPhase.RecoveryRequired -> "Требуется восстановление"
+                        else -> "Подключите выключенный P8 после приглашения"
                     }, accent = colors.blue)
             }
             TextButton(onClick = { diagnostics = !diagnostics }) {
@@ -132,7 +137,7 @@ internal fun MtkFirmwarePanel(state: MtkFirmwareUiState, tools: ToolsUiState, on
                     ToolsActionButton("Проверить USB", onInspect, enabled = editable, icon = Icons.Outlined.Refresh, accent = colors.blue)
                     ToolsActionButton("Проверить терминал", onInspectAgent, enabled = editable && state.agentVerified, icon = Icons.Outlined.Settings, accent = colors.blue)
                 }
-                Text("После проверки отключите USB и перезапустите терминал.",
+                Text("«Проверить терминал» включает проверку USB и чтение разметки без записи. Для каждой проверки подключайте выключенный P8 заново.",
                     style = MaterialTheme.typography.bodySmall, color = colors.muted)
                 SelectionContainer { Text(operation.detail, style = MaterialTheme.typography.bodySmall, color = colors.muted) }
             }

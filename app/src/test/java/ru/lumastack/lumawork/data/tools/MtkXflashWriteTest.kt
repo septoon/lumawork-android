@@ -79,6 +79,38 @@ class MtkXflashWriteTest {
         assertThrows(IllegalStateException::class.java) { broken.finish() }
         assertEquals(size,out.output.size())
     }
+    @Test fun format_waits_for_the_delayed_agent_status_and_restores_the_normal_read_timeout() {
+        val responses = mtkStatus().repeatStatus(5) + mtkStatus(0x40040004) + mtkStatus(100) +
+            mtkStatus(0x40040005) + mtkStatus().repeatStatus(5)
+        val usb = MtkFakeIo(responses, 16)
+        val timeouts = mutableListOf<Int>()
+        val delayed = object : MtkBulkIo by usb {
+            override fun read(bytes: ByteArray, offset: Int, count: Int, timeoutMs: Int): Int {
+                timeouts += timeoutMs
+                // A successful Agenew capture waited 8.364 s after the first FORMAT parameters ACK.
+                if (timeouts.size == 6 && timeoutMs < 8364) return -1
+                return usb.read(bytes, offset, count, timeoutMs)
+            }
+        }
+        val writer = MtkXflashWriter(MtkXflashCodec(MtkStreamWire(delayed)), 4, 8, 31289507840L, {}, {})
+        writer.beginUpgrade()
+        writer.format(MtkFormatRange(32768, 4096))
+        writer.finish()
+
+        assertEquals(listOf(3000, 3000, 3000, 3000, 30000, 30000, 3000, 30000) + List(5) { 3000 }, timeouts)
+        assertEquals(1, frames(usb.output.toByteArray()).count { it.size == 4 && word(it) == 0x10003 })
+    }
+
+    @Test fun missing_format_status_reports_the_stage_and_never_resends_format() {
+        val (writer, io) = writer(mtkStatus() + mtkStatus(), begin = true)
+        val range = MtkFormatRange(32768, 4096)
+
+        val error = assertThrows(MtkProtocolException::class.java) { writer.format(range) }
+        assertTrue(error.message.orEmpty().contains("FORMAT: первый статус агента"))
+        assertTrue(error.message.orEmpty().contains("30000 мс"))
+        assertThrows(IllegalStateException::class.java) { writer.format(range) }
+        assertEquals(2, frames(io.output.toByteArray()).size)
+    }
     @Test fun named_download_checks_original_bytes_each_block_ack_and_final_partition_ack() {
         val bytes=byteArrayOf(-1,2,3,4,5,6,7,8,9)
         val file=temp.newFile().apply { writeBytes(bytes) }
@@ -142,6 +174,7 @@ class MtkXflashWriteTest {
         assertThrows(IllegalStateException::class.java) { writer.finish() }
     }
     private fun word(b: ByteArray)=java.nio.ByteBuffer.wrap(b).order(java.nio.ByteOrder.LITTLE_ENDIAN).int
+    private fun ByteArray.repeatStatus(times: Int) = List(times) { this }.fold(byteArrayOf(), ByteArray::plus)
     private fun frames(bytes: ByteArray): List<ByteArray> {
         val codec=MtkXflashCodec(MtkStreamWire(MtkFakeIo(bytes,16384)))
         val result=mutableListOf<ByteArray>(); var offset=0

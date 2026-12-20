@@ -17,13 +17,15 @@ class MtkPreloaderSession(private val wire: MtkWire) {
         var readyCount = 0
         while (true) {
             send(0xa0)
-            when (wire.readExact(1)[0].toInt() and 255) {
+            when (val reply = wire.readExact(1)[0].toInt() and 255) {
                 0x5f -> break
                 'R'.code -> {
                     if (++readyCount > 16 || !wire.readExact(4).contentEquals("EADY".toByteArray(Charsets.US_ASCII)))
                         throw MtkProtocolException("MTK: неверный READY или окно handshake закрыто. Переподключите выключенный терминал.")
                 }
-                else -> throw MtkProtocolException("MTK: неверный ответ handshake.")
+                else -> throw MtkProtocolException(
+                    "MTK: ответ handshake 0x%02X после %d READY. Переподключите выключенный терминал.".format(reply, readyCount)
+                )
             }
         }
         for ((command, expected) in listOf(0x0a to 0xf5, 0x50 to 0xaf, 0x05 to 0xfa)) {

@@ -1,11 +1,15 @@
 package ru.lumastack.lumawork.data.tools
 
 import java.io.ByteArrayInputStream
+import java.io.IOException
 import java.io.OutputStream
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlinx.serialization.Serializable
+
+// Agenew's successful P8 64 GB capture had an 8.364 s gap before the first progress status.
+private const val FORMAT_RESPONSE_TIMEOUT_MS = 30_000
 
 @Serializable data class MtkChipInfo(val hwCode: Int, val hwSubCode: Int, val hwVersion: Int, val swVersion: Int, val evolution: Int)
 @Serializable data class MtkRamInfo(val sramType: Long, val sramBase: Long, val sramSize: Long, val dramType: Long, val dramBase: Long, val dramSize: Long)
@@ -50,17 +54,28 @@ internal class MtkXflashWriter(private val codec: MtkXflashCodec, private val wr
         check(started) { "Перед FORMAT нужен подтверждённый START_DL_INFO." }
         require(range.startBytes>=32768 && range.sizeBytes>0 && range.startBytes%512==0L && range.sizeBytes%512==0L &&
             range.startBytes<=userSize-16896-range.sizeBytes)
-        word(0x10003); codec.expectSuccess()
-        send(ByteBuffer.allocate(56).order(ByteOrder.LITTLE_ENDIAN).putInt(1).putInt(8).putLong(range.startBytes).putLong(range.sizeBytes).array())
-        codec.expectSuccess()
-        var result=status()
-        var polls=0
-        while(result==0x40040004) {
-            if (++polls>600) throw MtkProtocolException("MTK: FORMAT не завершён за допустимое число ответов.")
-            val wait=status()
+        formatStep("подтверждение команды") {
+            word(0x10003)
+            codec.expectSuccess()
+        }
+        formatStep("подтверждение параметров") {
+            send(ByteBuffer.allocate(56).order(ByteOrder.LITTLE_ENDIAN)
+                .putInt(1).putInt(8).putLong(range.startBytes).putLong(range.sizeBytes).array())
+            codec.expectSuccess(FORMAT_RESPONSE_TIMEOUT_MS)
+        }
+        var result = formatStep("первый статус агента") { status(FORMAT_RESPONSE_TIMEOUT_MS) }
+        var polls = 0
+        while (result == 0x40040004) {
+            if (++polls > 600) throw MtkProtocolException("MTK: FORMAT не завершён за допустимое число ответов.")
+            val wait = formatStep("интервал ожидания агента") { status() }
             if (wait !in 1..1000) throw MtkProtocolException("MTK: неизвестный интервал ожидания FORMAT.")
-            checkpoint(); sleep(wait.toLong()); checkpoint()
-            word(0); result=status()
+            checkpoint()
+            sleep(wait.toLong())
+            checkpoint()
+            result = formatStep("статус после запроса продолжения №$polls") {
+                word(0)
+                status(FORMAT_RESPONSE_TIMEOUT_MS)
+            }
         }
         if(result!=0x40040005) throw MtkProtocolException("MTK: FORMAT не подтвердил завершение, статус 0x%08X.".format(result))
     }
@@ -107,8 +122,14 @@ internal class MtkXflashWriter(private val codec: MtkXflashCodec, private val wr
         codec.expectSuccess()
         finished=true
     }
-    private fun status(): Int {
-        val bytes=codec.readFrame().payload
+    private inline fun <T> formatStep(step: String, action: () -> T): T = try {
+        action()
+    } catch (failure: IOException) {
+        throw MtkProtocolException("FORMAT: $step. ${failure.message}", failure)
+    }
+
+    private fun status(timeoutMs: Int = MTK_USB_TIMEOUT_MS): Int {
+        val bytes=codec.readFrame(timeoutMs).payload
         if(bytes.size!=4) throw MtkProtocolException("MTK: неверная длина статуса обновления.")
         return ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).int
     }

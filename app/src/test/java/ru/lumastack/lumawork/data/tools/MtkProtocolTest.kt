@@ -11,7 +11,7 @@ internal class MtkFakeIo(bytes: ByteArray = byteArrayOf(), private val chunk: In
     private val input = ByteArrayInputStream(bytes)
     val output = ByteArrayOutputStream()
     var closed = false
-    override fun read(bytes: ByteArray, offset: Int, count: Int) = input.read(bytes, offset, minOf(chunk, count))
+    override fun read(bytes: ByteArray, offset: Int, count: Int, timeoutMs: Int) = input.read(bytes, offset, minOf(chunk, count))
     override fun write(bytes: ByteArray, offset: Int, count: Int): Int = minOf(chunk, count).also { output.write(bytes, offset, it) }
     override fun close() { closed = true }
 }
@@ -22,7 +22,7 @@ class MtkProtocolTest {
         MtkXflashCodec(MtkStreamWire(encoded)).writePayload(ByteArrayInputStream(ByteArray(4)), 4)
         var reads = 0
         val io = object : MtkBulkIo {
-            override fun read(bytes: ByteArray, offset: Int, count: Int): Int {
+            override fun read(bytes: ByteArray, offset: Int, count: Int, timeoutMs: Int): Int {
                 val next = when (reads++) {
                     0 -> payload.copyOfRange(0,16384)
                     1 -> payload.copyOfRange(16384,32768)
@@ -43,7 +43,7 @@ class MtkProtocolTest {
     @Test fun one_byte_protocol_read_keeps_the_rest_of_a_usb_packet() {
         var reads = 0
         val io = object : MtkBulkIo {
-            override fun read(bytes: ByteArray, offset: Int, count: Int): Int {
+            override fun read(bytes: ByteArray, offset: Int, count: Int, timeoutMs: Int): Int {
                 assertEquals(16384, count)
                 assertEquals(0, reads++)
                 "READY".toByteArray().copyInto(bytes, offset)
@@ -70,7 +70,7 @@ class MtkProtocolTest {
     @Test fun streaming_payload_above_two_gigabytes_uses_bounded_buffer_and_long_counter() {
         var written = 0L; var maxCount = 0
         val io = object : MtkBulkIo {
-            override fun read(bytes: ByteArray, offset: Int, count: Int) = -1
+            override fun read(bytes: ByteArray, offset: Int, count: Int, timeoutMs: Int) = -1
             override fun write(bytes: ByteArray, offset: Int, count: Int): Int { written += count; maxCount = maxOf(maxCount, count); return count }
             override fun close() {}
         }
@@ -104,7 +104,7 @@ class MtkProtocolTest {
         val io = MtkFakeIo(byteArrayOf(1))
         assertThrows(EOFException::class.java) { MtkStreamWire(io).readExact(2) }
         val broken = object : MtkBulkIo {
-            override fun read(bytes: ByteArray, offset: Int, count: Int) = 0
+            override fun read(bytes: ByteArray, offset: Int, count: Int, timeoutMs: Int) = 0
             override fun write(bytes: ByteArray, offset: Int, count: Int) = 0
             override fun close() {}
         }
@@ -114,7 +114,7 @@ class MtkProtocolTest {
     @Test fun empty_usb_reads_remain_bounded_cancellable_and_do_not_hide_disconnect() {
         var reads = 0
         val empty = object : MtkBulkIo {
-            override fun read(bytes: ByteArray, offset: Int, count: Int) = 0.also { reads++ }
+            override fun read(bytes: ByteArray, offset: Int, count: Int, timeoutMs: Int) = 0.also { reads++ }
             override fun write(bytes: ByteArray, offset: Int, count: Int) = error("No command retry")
             override fun close() {}
         }
@@ -127,7 +127,7 @@ class MtkProtocolTest {
         assertEquals(2,checkpoints)
         reads = 0
         val detached = object : MtkBulkIo by empty {
-            override fun read(bytes: ByteArray, offset: Int, count: Int) = if (reads++ == 0) 0 else -1
+            override fun read(bytes: ByteArray, offset: Int, count: Int, timeoutMs: Int) = if (reads++ == 0) 0 else -1
         }
         assertThrows(EOFException::class.java) { MtkStreamWire(detached).readExact(1) }
         assertEquals(2,reads)

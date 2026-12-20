@@ -9,6 +9,15 @@ class MtkPreloaderSessionTest {
     @get:Rule val temp = TemporaryFolder()
     // Full P8 capture, device 5: READY may arrive after the first A0; that A0 is repeated.
     private val captured = "52454144595ff5affa03fd07170000fc8a00ca0102000000".hexBytes()
+    @Test fun invalid_handshake_reports_first_unexpected_byte_and_stops() {
+        val io = MtkFakeIo("READY".toByteArray() + byteArrayOf(0xa0.toByte(), 0x5f))
+        val error = assertThrows(MtkProtocolException::class.java) {
+            MtkPreloaderSession(MtkStreamWire(io)).inspect()
+        }
+        assertTrue(error.message.orEmpty().contains("0xA0 после 1 READY"))
+        assertArrayEquals("a0a0".hexBytes(), io.output.toByteArray())
+    }
+
     @Test fun captured_ready_then_echo_reads_identifiers_without_agent_or_storage_commands() {
         val io = MtkFakeIo(captured)
         val info = MtkPreloaderSession(MtkStreamWire(io)).inspect()

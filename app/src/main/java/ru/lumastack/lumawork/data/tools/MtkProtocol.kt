@@ -6,13 +6,14 @@ import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
-class MtkProtocolException(message: String) : java.io.IOException(message)
+class MtkProtocolException(message: String, cause: Throwable? = null) : java.io.IOException(message, cause)
+internal const val MTK_USB_TIMEOUT_MS = 3000
 interface MtkWire : AutoCloseable {
-    fun readExact(size: Int): ByteArray
+    fun readExact(size: Int, timeoutMs: Int = MTK_USB_TIMEOUT_MS): ByteArray
     fun writeAll(bytes: ByteArray, offset: Int = 0, count: Int = bytes.size - offset)
 }
 internal interface MtkBulkIo : AutoCloseable {
-    fun read(bytes: ByteArray, offset: Int, count: Int): Int
+    fun read(bytes: ByteArray, offset: Int, count: Int, timeoutMs: Int): Int
     fun write(bytes: ByteArray, offset: Int, count: Int): Int
 }
 /** USB packet boundaries never define Preloader or XFlash message boundaries. */
@@ -20,16 +21,22 @@ internal class MtkStreamWire(private val io: MtkBulkIo, private val checkpoint: 
     private val input = ByteArray(16384)
     private var inputOffset = 0
     private var inputSize = 0
-    override fun readExact(size: Int): ByteArray {
+    override fun readExact(size: Int, timeoutMs: Int): ByteArray {
         require(size in 0..MTK_MAX_FRAME)
+        require(timeoutMs > 0)
         val bytes = ByteArray(size)
         var offset = 0
         var emptyReads = 0
         while (offset < size) {
             checkpoint()
             if (inputOffset == inputSize) {
-                val n = io.read(input, 0, input.size)
-                if (n < 0) throw EOFException("MTK: USB отключён или время ответа истекло.")
+                val started = System.nanoTime()
+                val n = io.read(input, 0, input.size, timeoutMs)
+                if (n < 0) {
+                    val elapsedMs = (System.nanoTime() - started) / 1_000_000
+                    checkpoint()
+                    throw EOFException("MTK: ошибка чтения USB Bulk IN (результат $n, ожидание $elapsedMs мс, лимит $timeoutMs мс).")
+                }
                 // A successful bulk transfer may contain a zero-length packet, especially after
                 // an aligned readback. Consume it without resending protocol commands or ACKs.
                 if (n == 0) {
@@ -65,13 +72,13 @@ private const val MTK_MAGIC = 0xFEEEEEEF.toInt()
 data class MtkFrame(val type: Int, val payload: ByteArray)
 class MtkXflashCodec(private val wire: MtkWire) {
     private var failed = false
-    fun readFrame(): MtkFrame = guarded {
-        val header = ByteBuffer.wrap(wire.readExact(12)).order(ByteOrder.LITTLE_ENDIAN)
+    fun readFrame(timeoutMs: Int = MTK_USB_TIMEOUT_MS): MtkFrame = guarded {
+        val header = ByteBuffer.wrap(wire.readExact(12, timeoutMs)).order(ByteOrder.LITTLE_ENDIAN)
         if (header.int != MTK_MAGIC) throw MtkProtocolException("MTK: неверный XFlash magic.")
         val type = header.int
         val size = header.int.toLong() and 0xffffffffL
         if (type != 1 || size > MTK_MAX_FRAME) throw MtkProtocolException("MTK: неподдерживаемый служебный XFlash-кадр.")
-        MtkFrame(type, wire.readExact(size.toInt()))
+        MtkFrame(type, wire.readExact(size.toInt(), timeoutMs))
     }
     /** Streaming readback payload. A four-byte zero status returns zero without writing data. */
     fun readPayload(output: OutputStream, maxSize: Long): Long = guarded {
@@ -107,8 +114,8 @@ class MtkXflashCodec(private val wire: MtkWire) {
             wire.writeAll(buffer, 0, n); remaining -= n
         }
     }
-    fun expectSuccess() = guarded {
-        val frame = readFrame()
+    fun expectSuccess(timeoutMs: Int = MTK_USB_TIMEOUT_MS) = guarded {
+        val frame = readFrame(timeoutMs)
         if (frame.payload.size != 4) throw MtkProtocolException("MTK: неподдерживаемый ответ статуса.")
         val status = ByteBuffer.wrap(frame.payload).order(ByteOrder.LITTLE_ENDIAN).int
         if (status != 0) throw MtkProtocolException("MTK: неподдерживаемый статус 0x%08X. Сеанс остановлен.".format(status))

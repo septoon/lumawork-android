@@ -5,8 +5,10 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import androidx.core.content.ContextCompat
+import androidx.core.content.IntentCompat
 import java.io.File
 import java.io.InputStream
 import java.util.UUID
@@ -55,15 +57,25 @@ class MtkFirmwareController(context: Context, private val owner: String, private
     private var resetting = false
     private val link = AtomicReference<MtkWire?>()
     private val epoch = AtomicLong()
+    private val selection = MtkUsbSelection()
     private var visible = false
     private var registered = false
     private val permissionAction = "${context.packageName}.MTK_INSPECT_PERMISSION"
+    private var permissionResult: String? = null
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == permissionAction) {
+                permissionResult = intent.getStringExtra("request")
+                return
+            }
             if (intent.action == UsbManager.ACTION_USB_DEVICE_ATTACHED || intent.action == UsbManager.ACTION_USB_DEVICE_DETACHED) {
                 // A path can be reused between polls. Any bus topology change invalidates an open lease.
                 epoch.incrementAndGet()
-                if (intent.action == UsbManager.ACTION_USB_DEVICE_DETACHED) link.getAndSet(null)?.close()
+                if (intent.action == UsbManager.ACTION_USB_DEVICE_DETACHED) {
+                    IntentCompat.getParcelableExtra(intent, UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+                        ?.let { selection.detached(it.deviceName) }
+                    link.getAndSet(null)?.close()
+                }
             }
         }
     }
@@ -108,6 +120,7 @@ class MtkFirmwareController(context: Context, private val owner: String, private
         visible = value
         if (value && !registered) {
             ContextCompat.registerReceiver(context, receiver, IntentFilter().apply {
+                addAction(permissionAction)
                 addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED); addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
             }, ContextCompat.RECEIVER_NOT_EXPORTED)
             registered = true
@@ -167,9 +180,10 @@ class MtkFirmwareController(context: Context, private val owner: String, private
         val waitingMessage = when {
             recovery -> "Подключите выключенный P8, на котором была прервана прошивка."
             upgrade -> "Подключите выключенный P8 по USB для прошивки."
-            loadAgent -> "Подключите выключенный терминал по USB. Агент будет запущен только в RAM, без записи eMMC."
-            else -> "Подключите выключенный терминал по USB. Проверка без записи eMMC."
+            loadAgent -> "Проверка терминала. Подключите выключенный P8. Агент запустится в RAM без записи eMMC."
+            else -> "Проверка USB. Подключите выключенный P8 для чтения идентификаторов Preloader."
         }
+        val reconnectMessage = "Этот сеанс Preloader уже использован. Отсоедините USB, выключите P8 и подключите его снова."
         val bootRomMessage = "MediaTek обнаружен в BootROM (0E8D:0003). Для этой процедуры нужен Preloader (0E8D:2000)."
         mutable.update { it.copy(error = null,serviceRunning=false, installation = it.installation.freshOperation(operation,
             if(upgrade) MtkInstallPhase.VerifyingFiles else MtkInstallPhase.WaitingForUsb,upgrade,
@@ -199,8 +213,7 @@ class MtkFirmwareController(context: Context, private val owner: String, private
                             detail=waitingMessage))
                     }
                 }
-                val selection = MtkUsbSelection()
-                val requested = mutableSetOf<Pair<String, Long>>()
+                var permissionRequest: String? = null
                 withTimeout(120_000) {
                     while (true) {
                         ensureActive()
@@ -208,19 +221,26 @@ class MtkFirmwareController(context: Context, private val owner: String, private
                         val devices = attached.filter { isMtkPreloader(it.vendorId, it.productId) }
                         val candidates = devices.map { MtkUsbCandidate(it.deviceName, it.deviceId, epoch.get(), manager.hasPermission(it)) }
                         val chosen = selection.select(candidates)
-                        if (chosen != null) {
+                        val reconnect = chosen != null && selection.needsReconnect(chosen)
+                        if (chosen != null && !reconnect) {
                             val device = devices.single()
                             if (!chosen.permission) {
                                 if (state.value.installation.phase != MtkInstallPhase.Permission) withContext(Dispatchers.IO) {
                                     persist(state.value.installation.copy(phase = MtkInstallPhase.Permission, usbPermission = false,
                                         detail = "Разрешите USB-доступ. Если терминал исчезнет, переподключите выключенный P8."))
                                 }
-                                if (requested.add(chosen.key to chosen.epoch)) {
-                                    val pending = PendingIntent.getBroadcast(context, device.deviceId, Intent(permissionAction).setPackage(context.packageName),
-                                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+                                val request = "$operation:${chosen.epoch}:${chosen.deviceId}"
+                                if (permissionRequest != request) {
+                                    permissionRequest = request
+                                    val intent = Intent(permissionAction).setPackage(context.packageName).putExtra("request", request)
+                                    val pending = PendingIntent.getBroadcast(context, device.deviceId, intent,
+                                        PendingIntent.FLAG_CANCEL_CURRENT or PendingIntent.FLAG_IMMUTABLE)
                                     manager.requestPermission(device, pending)
+                                } else if (permissionResult == request && !manager.hasPermission(device)) {
+                                    throw MtkProtocolException("USB-доступ не предоставлен. Переподключите выключенный P8 и разрешите доступ.")
                                 }
                             } else {
+                                selection.markUsed(chosen)
                                 withContext(Dispatchers.IO) {
                                     persist(state.value.installation.copy(phase = MtkInstallPhase.Handshake, usbPermission = true, detail = "Чтение идентификаторов Preloader…"))
                                     if(upgrade) {
@@ -256,7 +276,7 @@ class MtkFirmwareController(context: Context, private val owner: String, private
                                                     (if (target.compatible) "BOM и параметры совпали с проверенным профилем P8KC. " else "Совместимость с P8KC не подтверждена. ") +
                                                     "Команды записи eMMC не отправлялись. Отсоедините USB и перезапустите терминал."))
                                         } else persist(state.value.installation.copy(phase = MtkInstallPhase.Inspected, info = info,
-                                            detail = "Preloader ответил: SoC 0x%04X, HW 0x%04X/0x%04X, SW 0x%04X. Модель P8 не подтверждена. eMMC не изменялась.".format(info.hwCode, info.hwSubCode, info.hwVersion, info.swVersion)))
+                                            detail = "Preloader ответил: SoC 0x%04X, HW 0x%04X/0x%04X, SW 0x%04X. Для проверки модели отсоедините USB, выключите P8 и нажмите «Проверить терминал».".format(info.hwCode, info.hwSubCode, info.hwVersion, info.swVersion)))
                                     } } finally { link.compareAndSet(wire, null) }
                                     }
                                 }
@@ -264,7 +284,12 @@ class MtkFirmwareController(context: Context, private val owner: String, private
                             }
                         } else {
                             if (attached.any { isMtkBootRom(it.vendorId, it.productId) }) bootRomObserved = true
-                            val detail = if (bootRomObserved) bootRomMessage else waitingMessage
+                            permissionRequest = null
+                            val detail = when {
+                                reconnect -> reconnectMessage
+                                bootRomObserved -> bootRomMessage
+                                else -> waitingMessage
+                            }
                             if (state.value.installation.detail != detail) withContext(Dispatchers.IO) {
                                 persist(state.value.installation.copy(phase = MtkInstallPhase.WaitingForUsb, usbPermission = false, detail = detail))
                             }
@@ -280,7 +305,12 @@ class MtkFirmwareController(context: Context, private val owner: String, private
                     val interrupted = failure is CancellationException && failure !is TimeoutCancellationException
                     val message = when {
                         interrupted -> "Ожидание или диагностика остановлены. eMMC не изменялась."
-                        failure is TimeoutCancellationException -> if (bootRomObserved) bootRomMessage else "Не дождались MediaTek Preloader (0E8D:2000)."
+                        failure is TimeoutCancellationException -> when {
+                            state.value.installation.detail == reconnectMessage -> reconnectMessage
+                            state.value.installation.phase == MtkInstallPhase.Permission -> "Истекло время ожидания разрешения USB."
+                            bootRomObserved -> bootRomMessage
+                            else -> "Не дождались MediaTek Preloader (0E8D:2000)."
+                        }
                         else -> failure.message ?: "Не удалось прочитать Preloader. Переподключите выключенный P8 и повторите проверку."
                     }
                     val result = state.value.installation.copy(phase = if (interrupted) MtkInstallPhase.Interrupted else MtkInstallPhase.Failed,
