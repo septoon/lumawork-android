@@ -39,7 +39,11 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
@@ -100,16 +104,19 @@ internal fun RequestLoadingTitle(
     val transition = rememberInfiniteTransition(label = "request-details-loading")
     val phase by transition.animateFloat(-1f, 2f,
         infiniteRepeatable(tween(1550, easing = LinearEasing), RepeatMode.Restart), label = "title-shimmer")
-    var textWidth by remember { mutableFloatStateOf(1f) }
     val color = LocalContentColor.current
-    val brush = Brush.linearGradient(
-        colors = listOf(color.copy(alpha = .55f), color, color.copy(alpha = .55f)),
-        start = Offset(textWidth * (phase - .5f), 0f),
-        end = Offset(textWidth * (phase + .5f), 0f),
-    )
-    Text(text, modifier.semantics { stateDescription = "Загрузка: $text" },
-        style = style.copy(brush = brush), textAlign = TextAlign.Center,
-        onTextLayout = { textWidth = it.size.width.coerceAtLeast(1).toFloat() })
+    Text(text, modifier.semantics { stateDescription = "Загрузка: $text" }
+        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+        .drawWithCache {
+            val colors = listOf(color.copy(alpha = .55f), color, color.copy(alpha = .55f))
+            onDrawWithContent {
+                drawContent()
+                val width = size.width.coerceAtLeast(1f)
+                val x = width * phase
+                val brush = Brush.linearGradient(colors, Offset(x - width / 2, 0f), Offset(x + width / 2, 0f))
+                drawRect(brush, blendMode = BlendMode.SrcIn)
+            }
+        }, color = Color.White, style = style, textAlign = TextAlign.Center)
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -147,11 +154,11 @@ internal fun RequestsDetailContent(request: SimpleOneRequest, state: SimpleOneUi
         if (!launch(primary) && !launch(fallback)) notice = "Не удалось открыть приложение чата."
     }
     val showsEquipment = request.source == SimpleOneRequestSource.Active && request.sysId.isNotBlank()
-    var hidesEquipment by remember(request.id) { mutableStateOf(false) }
-    val scrollConnection = remember(request.id) {
+    val hidesEquipment = remember(request.id) { mutableStateOf(false) }
+    val scrollConnection = remember(hidesEquipment) {
         object : NestedScrollConnection {
             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
-                if (source == NestedScrollSource.UserInput && consumed.y != 0f) hidesEquipment = consumed.y < 0
+                if (source == NestedScrollSource.UserInput && consumed.y != 0f) hidesEquipment.value = consumed.y < 0
                 return Offset.Zero
             }
         }
@@ -162,11 +169,11 @@ internal fun RequestsDetailContent(request: SimpleOneRequest, state: SimpleOneUi
             Icon(RequestDetailIcons.History, "История выездов")
         }
     }
-    val personalComment = comments.commentFor(request)
+    val personalComment = remember(request, comments, comments.comments) { comments.commentFor(request) }
     val commentContent: (@Composable () -> Unit)? = if (personalComment == null) null else {
         { ClientPersonalCommentBlock(personalComment, onEdit = if (comments.canEdit(request)) ({ comments.openEditor(request) }) else null) }
     }
-    Box(Modifier.fillMaxSize().nestedScroll(scrollConnection)) {
+    Box(Modifier.fillMaxSize().then(if (showsEquipment) Modifier.nestedScroll(scrollConnection) else Modifier)) {
         RequestDetailsBody(request, data, onCopy = copy, onOpenTerminal = onOpenTerminal,
             bottomPadding = if (showsEquipment) 80.dp else 14.dp,
             personalComment = commentContent, onFieldClick = { field ->
@@ -205,28 +212,13 @@ internal fun RequestsDetailContent(request: SimpleOneRequest, state: SimpleOneUi
                 }
             }
         }
-        AnimatedVisibility(visible = showsEquipment && !hidesEquipment, modifier = Modifier.align(Alignment.BottomCenter),
-            enter = fadeIn() + slideInVertically { it }, exit = fadeOut() + slideOutVertically { it }) {
-            Surface(color = AppSurfaces.panel) {
-                Column {
-                    HorizontalDivider(color = MaterialTheme.colorScheme.primary.copy(alpha = .16f))
-                    AppButton(onClick = { scope.launch {
-                        val auth = actions.browserAuthKey()
-                        if (auth == null) notice = "Войдите в SimpleOne, чтобы выдать оборудование."
-                        else browser = "https://sd.servionica.ru/record/itsm_request/".toHttpUrl().newBuilder().addPathSegment(request.sysId).build().toString() to auth
-                    } }, enabled = state.isAuthorized && !state.isOffline,
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = Color.White),
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = AppContentHorizontalPadding, vertical = 8.dp).heightIn(min = 52.dp)) {
-                        Icon(RequestDetailIcons.Browser, null, Modifier.size(20.dp))
-                        Spacer(Modifier.width(10.dp))
-                        Text("Выдача оборудования", style = MaterialTheme.typography.titleMedium)
-                    }
-                }
+        RequestBottomActions(showsEquipment, hidesEquipment, state.isAuthorized && !state.isOffline, copySnackbar) {
+            scope.launch {
+                val auth = actions.browserAuthKey()
+                if (auth == null) notice = "Войдите в SimpleOne, чтобы выдать оборудование."
+                else browser = "https://sd.servionica.ru/record/itsm_request/".toHttpUrl().newBuilder().addPathSegment(request.sysId).build().toString() to auth
             }
         }
-        SnackbarHost(copySnackbar, Modifier.align(Alignment.BottomCenter)
-            .padding(bottom = if (showsEquipment && !hidesEquipment) 80.dp else 0.dp))
     }
     if (historyPresented) TerminalRequestHistoryDialog(
         terminalId = historyTerminal, ownerUserId = session.user.id,
@@ -235,6 +227,36 @@ internal fun RequestsDetailContent(request: SimpleOneRequest, state: SimpleOneUi
     )
     browser?.let { (url, auth) -> RequestsBrowser(url, auth) { browser = null; actions.onOpenRequest(request) } }
     companyTIN?.let { CompanyLookupDialog(it, session, reference, state.isOffline) { companyTIN = null } }
+}
+
+// Only the overlay reads the scroll direction. The list keeps its composition while the button moves.
+@Composable
+private fun BoxScope.RequestBottomActions(
+    showsEquipment: Boolean,
+    hidden: State<Boolean>,
+    enabled: Boolean,
+    copySnackbar: SnackbarHostState,
+    onIssueEquipment: () -> Unit,
+) {
+    val visible = showsEquipment && !hidden.value
+    AnimatedVisibility(visible = visible, modifier = Modifier.align(Alignment.BottomCenter),
+        enter = fadeIn() + slideInVertically { it }, exit = fadeOut() + slideOutVertically { it }) {
+        Surface(color = AppSurfaces.panel) {
+            Column {
+                HorizontalDivider(color = MaterialTheme.colorScheme.primary.copy(alpha = .16f))
+                AppButton(onClick = onIssueEquipment, enabled = enabled,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = Color.White),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = AppContentHorizontalPadding, vertical = 8.dp).heightIn(min = 52.dp)) {
+                    Icon(RequestDetailIcons.Browser, null, Modifier.size(20.dp))
+                    Spacer(Modifier.width(10.dp))
+                    Text("Выдача оборудования", style = MaterialTheme.typography.titleMedium)
+                }
+            }
+        }
+    }
+    SnackbarHost(copySnackbar, Modifier.align(Alignment.BottomCenter)
+        .padding(bottom = if (visible) 80.dp else 0.dp))
 }
 
 @Composable
@@ -252,10 +274,10 @@ internal fun RequestDetailsBody(
     var barcode by rememberSaveable(request.id) { mutableStateOf<String?>(null) }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = AppContentHorizontalPadding, end = AppContentHorizontalPadding, top = 14.dp, bottom = bottomPadding),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        item("header") { RequestDetailsHeader(data, onCopy, onOpenTerminal) }
+        item("header", contentType = "header") { RequestDetailsHeader(data, onCopy, onOpenTerminal) }
         beforeSections()
         if (personalComment != null) item("comment") { personalComment() }
-        items(data.sections, key = { it.id }) { section ->
+        items(data.sections, key = { it.id }, contentType = { "section" }) { section ->
             RequestDetailsSection(request.id, section, onCopy) { field ->
                 if (field.title.startsWith("S/N")) barcode = field.value else onFieldClick(field)
             }

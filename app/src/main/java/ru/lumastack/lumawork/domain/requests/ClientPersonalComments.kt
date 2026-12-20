@@ -60,8 +60,11 @@ data class ClientPersonalCommentDraft(
 
 fun normalizedClientCommentTIN(raw: String): String = raw.filter(Char::isDigit).takeIf { it.length == 10 || it.length == 12 }.orEmpty()
 
+private val commentWhitespace = Regex("\\s+")
+private val commentLocale = Locale.forLanguageTag("ru-RU")
+
 fun normalizedClientCommentScope(raw: String): String = raw.trim().replace('ё', 'е').replace('Ё', 'Е')
-    .lowercase(Locale.forLanguageTag("ru-RU")).replace(Regex("\\s+"), " ")
+    .lowercase(commentLocale).replace(commentWhitespace, " ")
 
 fun canonicalClientCommentPhone(raw: String): String {
     var digits = raw.filter(Char::isDigit)
@@ -93,19 +96,40 @@ fun clientCommentPhoneForCopy(raw: String): String {
 
 /** iOS priority: exact address within TIN, terminal within TIN, all addresses; terminal alone only without a valid TIN. */
 class ClientPersonalCommentMatchingIndex(comments: List<ClientPersonalComment>) {
-    private val ordered = comments.sortedByDescending { runCatching { Instant.parse(it.updatedAt) }.getOrDefault(Instant.MIN) }
+    private val byAddress = mutableMapOf<Pair<String, String>, ClientPersonalComment>()
+    private val byTerminal = mutableMapOf<String, ClientPersonalComment>()
+    private val byTin = mutableMapOf<String, ClientPersonalComment>()
+
+    init {
+        val newestFirst = comments.map { it to runCatching { Instant.parse(it.updatedAt) }.getOrDefault(Instant.MIN) }
+            .sortedByDescending { it.second }
+        for ((comment, _) in newestFirst) {
+            val tin = normalizedClientCommentTIN(comment.normalizedTIN.ifBlank { comment.displayTIN })
+            if (tin.isEmpty()) continue
+            if (comment.targets.isEmpty()) byTin.putIfAbsent(tin, comment)
+            for (target in comment.targets) {
+                val key = target.key
+                if (key.isNotEmpty()) byAddress.putIfAbsent(tin to key, comment)
+            }
+            // A terminal belongs to its newest comment across all TINs.
+            for (terminal in comment.terminalIDs) {
+                val key = normalizedClientCommentScope(terminal)
+                if (key.isNotEmpty()) byTerminal.putIfAbsent(key, comment)
+            }
+        }
+    }
+
     fun comment(tin: String, address: String = "", terminalId: String = ""): ClientPersonalComment? {
         val normalizedTIN = normalizedClientCommentTIN(tin)
-        val addressKey = normalizedClientCommentScope(address)
-        val terminalKey = normalizedClientCommentScope(terminalId)
-        val valid = ordered.filter { normalizedClientCommentTIN(it.normalizedTIN.ifBlank { it.displayTIN }).isNotEmpty() }
-        if (normalizedTIN.isEmpty()) return valid.firstOrNull { terminalKey.isNotEmpty() && it.terminalIDs.any { id -> normalizedClientCommentScope(id) == terminalKey } }
-        val scoped = valid.filter { normalizedClientCommentTIN(it.normalizedTIN.ifBlank { it.displayTIN }) == normalizedTIN }
-        scoped.firstOrNull { addressKey.isNotEmpty() && it.targets.any { target -> target.key == addressKey } }?.let { return it }
-        // The iOS index assigns each terminal to its newest comment before checking its TIN.
-        valid.firstOrNull { terminalKey.isNotEmpty() && it.terminalIDs.any { id -> normalizedClientCommentScope(id) == terminalKey } }
-            ?.takeIf { normalizedClientCommentTIN(it.normalizedTIN.ifBlank { it.displayTIN }) == normalizedTIN }?.let { return it }
-        return scoped.firstOrNull { it.targets.isEmpty() }
+        if (normalizedTIN.isNotEmpty() && address.isNotBlank()) {
+            byAddress[normalizedTIN to normalizedClientCommentScope(address)]?.let { return it }
+        }
+        val terminal = byTerminal[normalizedClientCommentScope(terminalId)]
+        if (normalizedTIN.isEmpty()) return terminal
+        if (terminal != null && normalizedClientCommentTIN(terminal.normalizedTIN.ifBlank { terminal.displayTIN }) == normalizedTIN) {
+            return terminal
+        }
+        return byTin[normalizedTIN]
     }
 }
 
@@ -128,7 +152,8 @@ fun SimpleOneRequest.clientCommentTIN(): String {
 }
 
 private fun SimpleOneRequest.clientCommentField(vararg labels: String): String = labels.firstNotNullOfOrNull { label ->
-    tableFields.entries.firstOrNull { normalizedClientCommentScope(it.key) == normalizedClientCommentScope(label) }?.value?.takeIf(String::isNotBlank)
+    val key = normalizedClientCommentScope(label)
+    tableFields.entries.firstOrNull { normalizedClientCommentScope(it.key) == key }?.value?.takeIf(String::isNotBlank)
 }.orEmpty()
 
 fun SimpleOneRequest.clientCommentAddress(): String = address.ifBlank { clientCommentField("Адрес установки терминала", "Адрес ТСП", "Адрес") }.trim()

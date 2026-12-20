@@ -107,12 +107,29 @@ fun ClosedRequestsContent(
     var page by rememberSaveable { mutableIntStateOf(1) }
     val pages = maxOf(1, (filtered.size + 29) / 30)
     val safePage = page.coerceIn(1, pages)
-    val visible = filtered.drop((safePage - 1) * 30).take(30)
-    val groups = visible.groupBy { it.dayKey }
+    val visible = remember(filtered, safePage) {
+        val start = (safePage - 1) * 30
+        filtered.subList(start, minOf(start + 30, filtered.size))
+    }
+    val groups = remember(visible, columns) {
+        visible.groupBy { it.dayKey }.mapValues { (_, items) -> items.chunked(columns) }
+    }
     val listState = rememberLazyListState()
     var showPeriodPicker by remember { mutableStateOf(false) }
-    LaunchedEffect(query, startDay, endDay) { page = 1; listState.scrollToItem(0) }
-    LaunchedEffect(safePage) { listState.scrollToItem(0) }
+    // A detail pop restores the saved page and offset. Reset only when the user changes the list.
+    var previousQuery by rememberSaveable { mutableStateOf(query) }
+    var previousPage by rememberSaveable { mutableIntStateOf(safePage) }
+    LaunchedEffect(query, safePage) {
+        if (previousQuery != query) {
+            previousQuery = query
+            page = 1
+            previousPage = 1
+            listState.scrollToItem(0)
+        } else if (previousPage != safePage) {
+            previousPage = safePage
+            listState.scrollToItem(0)
+        }
+    }
     LazyColumn(
         state = listState, modifier = modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = AppContentHorizontalPadding, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -129,7 +146,7 @@ fun ClosedRequestsContent(
                     Text("${filtered.size} из ${prepared.size}", style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                TextButton(onClick = { showPeriodPicker = true }, enabled = prepared.any { it.day != null },
+                TextButton(onClick = { showPeriodPicker = true }, enabled = automaticPeriod != null,
                     shape = RoundedCornerShape(50), colors = androidx.compose.material3.ButtonDefaults.textButtonColors(
                         containerColor = MaterialTheme.colorScheme.primary.copy(alpha = .10f)),
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)) {
@@ -165,17 +182,18 @@ fun ClosedRequestsContent(
                 }
             }
         }
-        groups.forEach { (dayKey, group) ->
+        groups.forEach { (dayKey, rows) ->
             stickyHeader(key = "closed-day-$dayKey") {
-                val day = group.first().day
+                val first = rows.first().first()
+                val day = first.day
                 Row(Modifier.fillMaxWidth().padding(vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(closedRequestsDayTitle(day, group.first().timeText, today), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Text(closedRequestsDayTitle(day, first.timeText, today), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     if (day != null) Text(day.format(DAY_CAPTION_FORMAT).replaceFirstChar { it.titlecase(Locale.forLanguageTag("ru-RU")) }, style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-            items(group.chunked(columns), key = { "closed-record-${it.first().request.id}" }) { row ->
+            items(rows, key = { "closed-record-${it.first().request.id}" }, contentType = { "closed-record" }) { row ->
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     row.forEach { item ->
                         ClosedRequestCard(item, { onOpenRequest(item.request) }, onOpenTerminal, personalComment,
@@ -207,7 +225,13 @@ fun ClosedRequestsContent(
             available = ClosedRequestsPeriod(days.min(), days.max()), selected = period,
             onDismiss = { showPeriodPicker = false },
             onApply = { selected ->
-                startDay = selected?.start?.toString(); endDay = selected?.end?.toString()
+                if (selected != chosenPeriod) {
+                    startDay = selected?.start?.toString()
+                    endDay = selected?.end?.toString()
+                    page = 1
+                    previousPage = 1
+                    listState.requestScrollToItem(0)
+                }
                 showPeriodPicker = false
             },
         )

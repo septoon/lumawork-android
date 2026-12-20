@@ -59,9 +59,10 @@ private fun RequestsRouteContent(session: AppSession, repository: SimpleOneRepos
         personalComment = { request ->
             val key = "${request.id}|${request.sysUpdatedAt}"
             val resolved = commentRequests[key] ?: request
+            val comment = remember(resolved, comments, comments.comments) { comments.commentFor(resolved) }
             LaunchedEffect(request, comments.comments, state.isOffline, state.isAuthorized) {
                 if (!state.isOffline && state.isAuthorized && comments.comments.isNotEmpty() && request.sysId.isNotBlank() &&
-                    request.clientCommentTIN().isEmpty() && comments.commentFor(request) == null && key !in commentRequests) {
+                    key !in commentRequests && comment == null && request.clientCommentTIN().isEmpty()) {
                     try {
                         val detail = commentLookupLimit.withPermit { repository.cachedRequestDetails(session.user.id, request) }
                         if (detail != null) commentRequests[key] = detail
@@ -69,8 +70,8 @@ private fun RequestsRouteContent(session: AppSession, repository: SimpleOneRepos
                     catch (_: Exception) { /* The add action remains available when SimpleOne is unavailable. */ }
                 }
             }
-            comments.commentFor(resolved)?.let { comment ->
-                ClientPersonalCommentBlock(comment, onEdit = if (comments.canEdit(resolved)) ({ comments.openEditor(resolved) }) else null)
+            comment?.let { personalComment ->
+                ClientPersonalCommentBlock(personalComment, onEdit = if (comments.canEdit(resolved)) ({ comments.openEditor(resolved) }) else null)
             } ?: run {
                 if (comments.canEdit(resolved)) AddPersonalCommentButton(onClick = { comments.openEditor(resolved) })
             }

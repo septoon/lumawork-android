@@ -93,44 +93,58 @@ fun SimpleOneRequest.closedStatusTitle(): String {
 /** UTC API timestamps use the shared parser; XLSX display dates are already local. */
 fun parseClosedRequestsDate(raw: String): LocalDateTime? {
     val value = raw.trim()
+    if (value.isEmpty()) return null
     parseSimpleOneDate(value)?.let { return it }
-    if (value.matches(Regex("\\d+(\\.\\d+)?"))) {
+    if (value.matches(EXCEL_SERIAL)) {
         val serial = value.toDoubleOrNull()?.takeIf { it.isFinite() && it in 1.0..2_958_465.0 }
         if (serial != null) return LocalDate.of(1899, 12, 30).atStartOfDay()
             .plusSeconds((serial * 86_400).toLong())
     }
     // iOS exports also accept a one-digit hour, e.g. 29.02.2024 9:05.
-    listOf("dd.MM.yyyy H:mm", "MM.dd.yyyy H:mm").firstNotNullOfOrNull { pattern ->
-        runCatching { LocalDateTime.parse(value, DateTimeFormatter.ofPattern(pattern)) }.getOrNull()
+    CLOSED_HOUR_FORMATS.firstNotNullOfOrNull { formatter ->
+        runCatching { LocalDateTime.parse(value, formatter) }.getOrNull()
     }?.takeIf { it.year > 1970 }?.let { return it }
-    return listOf("yyyy-MM-dd", "dd.MM.yyyy", "MM.dd.yyyy").firstNotNullOfOrNull { pattern ->
-        runCatching { LocalDate.parse(value, DateTimeFormatter.ofPattern(pattern)).atStartOfDay() }.getOrNull()
+    return CLOSED_DATE_FORMATS.firstNotNullOfOrNull { formatter ->
+        runCatching { LocalDate.parse(value, formatter).atStartOfDay() }.getOrNull()
     }?.takeIf { it.year > 1970 }
 }
 
-fun SimpleOneRequest.closedRegistrationTime(): String = (sequenceOf(registeredAt) +
-    sequenceOf("Время создания в МК", "Время регистрации", "Регистрация").map { closedTableValue(it) })
-    .firstOrNull { parseClosedRequestsDate(it) != null }.orEmpty()
+private data class ClosedTime(val raw: String, val date: LocalDateTime, val registration: Boolean)
 
-fun SimpleOneRequest.closedCompletionTime(): String = (sequenceOf(resolvedAt, completedAt, closedAt) +
-    sequenceOf("Время решения", "Время выполнения", "Время \"Выполнена\"", "Выполнена", "Дата выполнения", "Дата закрытия в МК").map { closedTableValue(it) })
-    .firstOrNull { parseClosedRequestsDate(it) != null }.orEmpty()
+private fun SimpleOneRequest.closedTime(registration: Boolean): ClosedTime? {
+    val direct = if (registration) sequenceOf(registeredAt) else sequenceOf(resolvedAt, completedAt, closedAt)
+    val labels = if (registration) REGISTRATION_LABELS else COMPLETION_LABELS
+    return (direct + labels.asSequence().map { closedTableValue(it) }).firstNotNullOfOrNull { raw ->
+        parseClosedRequestsDate(raw)?.let { ClosedTime(raw, it, registration) }
+    }
+}
 
-fun SimpleOneRequest.closedEffectiveTime(): String =
-    if (isClosedReturnEquipment(closedRequestType())) closedRegistrationTime().ifBlank { closedCompletionTime() }
-    else closedCompletionTime().ifBlank { closedRegistrationTime() }
+private val REGISTRATION_LABELS = listOf("Время создания в МК", "Время регистрации", "Регистрация")
+private val COMPLETION_LABELS = listOf("Время решения", "Время выполнения", "Время \"Выполнена\"", "Выполнена", "Дата выполнения", "Дата закрытия в МК")
+
+fun SimpleOneRequest.closedRegistrationTime(): String = closedTime(registration = true)?.raw.orEmpty()
+fun SimpleOneRequest.closedCompletionTime(): String = closedTime(registration = false)?.raw.orEmpty()
+
+private fun SimpleOneRequest.effectiveTime(type: String): ClosedTime? {
+    val preferRegistration = isClosedReturnEquipment(type)
+    return closedTime(preferRegistration) ?: closedTime(!preferRegistration)
+}
+
+fun SimpleOneRequest.closedEffectiveTime(): String = effectiveTime(closedRequestType())?.raw.orEmpty()
 
 fun prepareClosedRequests(records: List<SimpleOneRequest>): List<ClosedRequestsItem> = records
     .distinctBy { it.id }
     .map { request ->
-        val rawTime = request.closedEffectiveTime()
-        val date = parseClosedRequestsDate(rawTime)
+        val rawType = request.closedRequestType()
+        val effective = request.effectiveTime(rawType)
+        val rawTime = effective?.raw.orEmpty()
+        val date = effective?.date
         val timeText = date?.format(CLOSED_TIME_FORMAT) ?: rawTime
-        val type = closedRequestTypeTitle(request.closedRequestType())
+        val type = closedRequestTypeTitle(rawType)
         val status = request.closedStatusTitle()
         val formattedDates = date?.let { parsed -> CLOSED_SEARCH_FORMATS.map { parsed.format(it) } }.orEmpty()
         ClosedRequestsItem(request, date, timeText,
-            if (isClosedReturnEquipment(request.closedRequestType()) && request.closedRegistrationTime().isNotBlank() || request.closedCompletionTime().isBlank()) "Время регистрации" else "Выполнена",
+            if (effective?.registration == false) "Выполнена" else "Время регистрации",
             type, status, normalizedClosedRequestsText(
                 listOf(request.searchText, type, status, rawTime, timeText).plus(formattedDates).joinToString("\n"),
             ))
@@ -264,6 +278,9 @@ fun normalizedClosedAddress(raw: String, forMap: Boolean = false): String {
 }
 
 private val CLOSED_RUSSIAN_LOCALE = Locale.forLanguageTag("ru-RU")
+private val EXCEL_SERIAL = Regex("\\d+(\\.\\d+)?")
+private val CLOSED_HOUR_FORMATS = listOf("dd.MM.yyyy H:mm", "MM.dd.yyyy H:mm").map(DateTimeFormatter::ofPattern)
+private val CLOSED_DATE_FORMATS = listOf("yyyy-MM-dd", "dd.MM.yyyy", "MM.dd.yyyy").map(DateTimeFormatter::ofPattern)
 private val CLOSED_TIME_FORMAT = DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm", CLOSED_RUSSIAN_LOCALE)
 private val CLOSED_SEARCH_FORMATS = listOf("d MMMM", "d MMMM yyyy", "dd.MM.yy", "dd MM yyyy", "EEEE")
     .map { DateTimeFormatter.ofPattern(it, CLOSED_RUSSIAN_LOCALE) }

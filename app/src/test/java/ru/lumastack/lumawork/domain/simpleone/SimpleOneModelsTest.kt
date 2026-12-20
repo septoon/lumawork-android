@@ -118,6 +118,21 @@ class SimpleOneModelsTest {
         )
     }
 
+    @Test fun `status counts and visible rows use the same search and keep equal dates stable`() {
+        val other = available.copy(sysId = "4", number = "REQ4", multicardState = "")
+        val index = ActiveRequestsIndex(listOf(available, waiting, other), ActiveRequestsSortOrder.Deadline)
+        val result = index.query("  РОМашка ", ActiveRequestsStatusFilter.InProgress)
+        assertEquals(listOf(other), result.visible)
+        assertEquals(mapOf(
+            ActiveRequestsStatusFilter.All to 2,
+            ActiveRequestsStatusFilter.Available to 1,
+            ActiveRequestsStatusFilter.InProgress to 1,
+            ActiveRequestsStatusFilter.Waiting to 0,
+        ), result.counts)
+        assertEquals(listOf(waiting, available, other), index.query("", ActiveRequestsStatusFilter.All).visible)
+        assertEquals(listOf(waiting), index.query("req2", ActiveRequestsStatusFilter.Waiting).visible)
+    }
+
     private fun filtered(
         requests: List<SimpleOneRequest>,
         filter: ActiveRequestsStatusFilter,

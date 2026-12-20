@@ -50,6 +50,19 @@ class ClientPersonalCommentsTest {
         assertNull(index.comment("1111111111", "улица 1", "000123"))
     }
 
+    @Test fun `newest terminal owner wins across TINs without overriding exact address or exposing invalid TIN`() {
+        val old = ClientPersonalComment("old", displayTIN = "1234567890",
+            targets = listOf(ClientPersonalCommentTarget("ул. Ёлочная")), terminalIDs = listOf("ABC"),
+            updatedAt = "2026-06-01T00:00:00Z")
+        val current = old.copy(id = "now", displayTIN = "9999999999", updatedAt = "2026-06-02T00:00:00Z")
+        val invalid = current.copy(id = "invalid", displayTIN = "0", updatedAt = "2026-06-03T00:00:00Z")
+        val index = ClientPersonalCommentMatchingIndex(listOf(old, current, invalid, current.copy(id = "tie")))
+        assertEquals("now", index.comment("", "", " abc ")?.id)
+        assertEquals("now", index.comment("9999999999", "", "ABC")?.id)
+        assertNull(index.comment("1234567890", "", "ABC"))
+        assertEquals("old", index.comment("1234567890", "УЛ.   ЕЛОЧНАЯ", "abc")?.id)
+    }
+
     @Test fun `new comment omits optional IDs and accepts nullable backend fields`() = runBlocking {
         var sent: JsonObject? = null
         val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }

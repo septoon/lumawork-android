@@ -216,15 +216,13 @@ enum class ActiveRequestsStatusFilter(val title: String) {
     InProgress("В работе"),
     Waiting("В ожидании");
 
-    fun contains(rawStatus: String): Boolean {
-        val status = rawStatus.normalizedSimpleOneText()
-        val available = "Работа в приложении".normalizedSimpleOneText()
-        val waiting = "В ожидании".normalizedSimpleOneText()
-        return when (this) {
-            All -> true
-            Available -> status == available
-            Waiting -> status == waiting
-            InProgress -> status != available && status != waiting
+    fun contains(rawStatus: String): Boolean = this == All || this == category(rawStatus)
+
+    companion object {
+        internal fun category(rawStatus: String): ActiveRequestsStatusFilter = when (rawStatus.normalizedSimpleOneText()) {
+            "работа в приложении" -> Available
+            "в ожидании" -> Waiting
+            else -> InProgress
         }
     }
 }
@@ -234,26 +232,45 @@ enum class ActiveRequestsSortOrder(val title: String) {
     RegisteredAt("По регистрации"),
 }
 
+internal class ActiveRequestsIndex(requests: List<SimpleOneRequest>, sortOrder: ActiveRequestsSortOrder) {
+    private class Entry(val request: SimpleOneRequest, order: ActiveRequestsSortOrder) {
+        val status = ActiveRequestsStatusFilter.category(request.displayState)
+        val date = when (order) {
+            ActiveRequestsSortOrder.Deadline -> request.deadlineDateTime() ?: LocalDateTime.MAX
+            ActiveRequestsSortOrder.RegisteredAt -> request.registeredDateTime() ?: LocalDateTime.MIN
+        }
+        val text by lazy { request.searchText }
+    }
+
+    private val entries = requests.map { Entry(it, sortOrder) }.let { rows ->
+        when (sortOrder) {
+            ActiveRequestsSortOrder.Deadline -> rows.sortedBy { it.date }
+            ActiveRequestsSortOrder.RegisteredAt -> rows.sortedByDescending { it.date }
+        }
+    }
+
+    class Result(val visible: List<SimpleOneRequest>, val counts: Map<ActiveRequestsStatusFilter, Int>)
+
+    fun query(query: String, filter: ActiveRequestsStatusFilter): Result {
+        val needle = query.normalizedSimpleOneText()
+        val counts = ActiveRequestsStatusFilter.entries.associateWith { 0 }.toMutableMap()
+        val visible = mutableListOf<SimpleOneRequest>()
+        for (entry in entries) {
+            if (needle.isNotEmpty() && !entry.text.contains(needle)) continue
+            counts[ActiveRequestsStatusFilter.All] = counts.getValue(ActiveRequestsStatusFilter.All) + 1
+            counts[entry.status] = counts.getValue(entry.status) + 1
+            if (filter == ActiveRequestsStatusFilter.All || entry.status == filter) visible.add(entry.request)
+        }
+        return Result(visible, counts)
+    }
+}
+
 fun filterActiveRequests(
     requests: List<SimpleOneRequest>,
     query: String,
     filter: ActiveRequestsStatusFilter,
     sortOrder: ActiveRequestsSortOrder,
-): List<SimpleOneRequest> {
-    val normalizedQuery = query.normalizedSimpleOneText()
-    return requests.asSequence()
-        .filter { filter.contains(it.displayState.ifBlank { "МК Статус не загружен" }) }
-        .filter { normalizedQuery.isEmpty() || it.searchText.contains(normalizedQuery) }
-        .sortedWith(
-            when (sortOrder) {
-                ActiveRequestsSortOrder.Deadline -> compareBy { it.deadlineDateTime() ?: LocalDateTime.MAX }
-                ActiveRequestsSortOrder.RegisteredAt -> compareByDescending {
-                    it.registeredDateTime() ?: LocalDateTime.MIN
-                }
-            },
-        )
-        .toList()
-}
+): List<SimpleOneRequest> = ActiveRequestsIndex(requests, sortOrder).query(query, filter).visible
 
 fun filterClosedRequests(requests: List<SimpleOneRequest>, query: String): List<SimpleOneRequest> {
     val normalizedQuery = query.normalizedSimpleOneText()
@@ -263,11 +280,13 @@ fun filterClosedRequests(requests: List<SimpleOneRequest>, query: String): List<
         .toList()
 }
 
+private val simpleOneWhitespace = Regex("\\s+")
+
 internal fun String.normalizedSimpleOneText(): String = trim()
     .replace('ё', 'е')
     .replace('Ё', 'Е')
     .lowercase()
-    .replace(Regex("\\s+"), " ")
+    .replace(simpleOneWhitespace, " ")
 
 fun parseSimpleOneDate(value: String): LocalDateTime? {
     val normalized = value.trim()

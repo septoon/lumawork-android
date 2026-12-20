@@ -66,7 +66,7 @@ import ru.lumastack.lumawork.domain.simpleone.ActiveRequestsSortOrder
 import ru.lumastack.lumawork.domain.simpleone.ActiveRequestsStatusFilter
 import ru.lumastack.lumawork.domain.simpleone.RequestsMode
 import ru.lumastack.lumawork.domain.simpleone.SimpleOneRequest
-import ru.lumastack.lumawork.domain.simpleone.filterActiveRequests
+import ru.lumastack.lumawork.domain.simpleone.ActiveRequestsIndex
 import ru.lumastack.lumawork.ui.adaptive.AppWidthClass
 import ru.lumastack.lumawork.ui.simpleone.SimpleOneUiState
 import ru.lumastack.lumawork.ui.theme.AppButton
@@ -167,19 +167,13 @@ private fun RequestsListContent(
         AppWidthClass.Medium -> 2
         AppWidthClass.Expanded -> 2
     }
-    val visibleRequests = remember(
-        state.activeRequests,
-        state.searchQuery,
-        state.statusFilter,
-        state.sortOrder,
-    ) {
-        filterActiveRequests(
-            requests = state.activeRequests,
-            query = state.searchQuery,
-            filter = state.statusFilter,
-            sortOrder = state.sortOrder,
-        )
+    val index = remember(state.activeRequests, state.sortOrder) {
+        ActiveRequestsIndex(state.activeRequests, state.sortOrder)
     }
+    val results = remember(index, state.searchQuery, state.statusFilter) {
+        index.query(state.searchQuery, state.statusFilter)
+    }
+    val visibleRequests = results.visible
     var manualRefresh by remember { mutableStateOf(false) }
     LaunchedEffect(state.isRefreshingActive) { if (!state.isRefreshingActive) manualRefresh = false }
 
@@ -195,7 +189,7 @@ private fun RequestsListContent(
     ) {
         if (state.isAuthorized && !state.isRefreshingActive && visibleRequests.isEmpty()) {
             Column(Modifier.fillMaxSize().padding(horizontal = AppContentHorizontalPadding, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                RequestsSearchAndFilters(state = state, count = 0, actions = actions)
+                RequestsSearchAndFilters(state, results, actions)
                 if (state.snapshot.updatedAtEpochMillis == null && !state.isOffline) {
                     AppButton(onClick = actions.onRefreshActive) { Text("Загрузить активные заявки") }
                 }
@@ -218,7 +212,7 @@ private fun RequestsListContent(
             }
 
             item(key = "search-and-filters", span = { GridItemSpan(maxLineSpan) }) {
-                RequestsSearchAndFilters(state = state, count = visibleRequests.size, actions = actions)
+                RequestsSearchAndFilters(state, results, actions)
             }
 
             if (visibleRequests.isEmpty()) {
@@ -263,15 +257,11 @@ internal fun ActiveRequestsEmptyState(modifier: Modifier = Modifier) {
 @Composable
 private fun RequestsSearchAndFilters(
     state: SimpleOneUiState,
-    count: Int,
+    results: ActiveRequestsIndex.Result,
     actions: RequestsActions,
 ) {
     var statusMenuExpanded by remember { mutableStateOf(false) }
-    val counts = remember(state.activeRequests, state.searchQuery) {
-        ActiveRequestsStatusFilter.entries.associateWith { filter ->
-            filterActiveRequests(state.activeRequests, state.searchQuery, filter, state.sortOrder).size
-        }
-    }
+    val counts = results.counts
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (state.mode == RequestsMode.Active) {
             Box {
@@ -283,7 +273,7 @@ private fun RequestsSearchAndFilters(
                             fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
                         Surface(shape = RoundedCornerShape(50),
                             color = MaterialTheme.colorScheme.primary.copy(alpha = .12f)) {
-                            Text(count.toString(), Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                            Text(results.visible.size.toString(), Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
                                 style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.primary)
                         }

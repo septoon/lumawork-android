@@ -125,7 +125,12 @@ fun rememberClientPersonalCommentsController(
     SideEffect { controller.offline = offline; controller.records = records }
     LaunchedEffect(controller) {
         controller.repository.hydrate()
-        controller.repository.snapshot.collect { controller.updateComments(it.comments) }
+        controller.repository.snapshot.collect { snapshot ->
+            val comments = snapshot.comments
+            if (controller.comments === comments) return@collect
+            val index = withContext(Dispatchers.Default) { ClientPersonalCommentMatchingIndex(comments) }
+            if (repository.snapshot.value.comments === comments) controller.updateComments(comments, index)
+        }
     }
     DisposableEffect(controller, lifecycle) {
         val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_STOP) controller.flushDraft() }
@@ -168,13 +173,13 @@ class ClientPersonalCommentsController internal constructor(
     internal var currentTerminalID = ""
     internal var originalComment: ClientPersonalComment? = null
 
-    internal fun updateComments(value: List<ClientPersonalComment>) {
+    internal fun updateComments(value: List<ClientPersonalComment>, prepared: ClientPersonalCommentMatchingIndex? = null) {
         if (comments === value) return
         comments = value
-        matching = ClientPersonalCommentMatchingIndex(value)
+        matching = prepared ?: ClientPersonalCommentMatchingIndex(value)
     }
 
-    fun commentFor(request: SimpleOneRequest): ClientPersonalComment? = if (!request.supportsClientPersonalComments()) null
+    fun commentFor(request: SimpleOneRequest): ClientPersonalComment? = if (comments.isEmpty() || !request.supportsClientPersonalComments()) null
         else matching.comment(request.clientCommentTIN(), request.clientCommentAddress(), request.clientCommentTerminalID())
 
     fun canEdit(request: SimpleOneRequest): Boolean = !offline && request.supportsClientPersonalComments()

@@ -91,6 +91,18 @@ class ClosedRequestsQueryTest {
         assertEquals(LocalDate.of(2026, 10, 17), prepareClosedRequests(listOf(request.copy(requestType = "install"))).single().day)
     }
 
+    @Test fun `return equipment falls back to completion and undated records remain searchable`() {
+        val request = SimpleOneRequest("1", "RET", requestType = "returnEquip", registeredAt = "invalid",
+            tableFields = mapOf("Время выполнения" to "17.10.2026 9:05"))
+        val undated = request.copy(sysId = "2", number = "UNDATED", tableFields = emptyMap())
+        val items = prepareClosedRequests(listOf(undated, request))
+        assertEquals("Выполнена", items.first().timeTitle)
+        assertEquals("17.10.2026 09:05", items.first().timeText)
+        assertEquals("Время регистрации", items.last().timeTitle)
+        assertNull(items.last().date)
+        assertEquals(undated, queryClosedRequests(items, "undated", defaultClosedRequestsPeriod(items)).single().request)
+    }
+
     @Test fun `automatic period uses recent days or most recent archived day`() {
         val today = LocalDate.of(2026, 10, 17)
         val old = prepareClosedRequests(listOf(SimpleOneRequest("1", "R", resolvedAt = "12.10.2026 12:00")))
