@@ -543,7 +543,6 @@ private fun GsmDailyMileageDialog(
     onSave: suspend (GsmMileageDayChange) -> Unit,
 ) {
     var selectedDay by rememberSaveable { mutableStateOf<Int?>(null) }
-    var choosingDay by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val dateFormat = remember { DateTimeFormatter.ofPattern("dd.MM.yyyy", Locale.forLanguageTag("ru")) }
     val periodLabel = remember(month) {
@@ -564,7 +563,7 @@ private fun GsmDailyMileageDialog(
         return
     }
 
-    val availableDays = (1..month.lengthOfMonth()).filter { day -> entries.none { it.day == day } }
+    val hasPreview = !offline && !loading && loadError == null && mileageError == null
     AlertDialog(
         onDismissRequest = onBack,
         title = { Text("Оценочный пробег") },
@@ -579,32 +578,19 @@ private fun GsmDailyMileageDialog(
                     } else if (mileageError != null) {
                         Text(mileageError, color = MaterialTheme.colorScheme.error)
                     }
-                    Box {
-                        TextButton(onClick = { choosingDay = true }, enabled = !loading && !offline && availableDays.isNotEmpty()) {
-                            Text("Добавить день")
-                        }
-                        DropdownMenu(
-                            expanded = choosingDay,
-                            onDismissRequest = { choosingDay = false },
-                            modifier = Modifier.heightIn(max = 320.dp),
-                        ) {
-                            availableDays.forEach { available ->
-                                DropdownMenuItem(text = { Text(dateLabel(available)) }, onClick = {
-                                    choosingDay = false
-                                    selectedDay = available
-                                })
-                            }
-                        }
-                    }
                 }
-                items(entries, key = { it.day }) { entry ->
-                    GsmMileageRow(title = dateLabel(entry.day), onClick = { selectedDay = entry.day }, enabled = !loading) {
+                items(count = month.lengthOfMonth(), key = { it + 1 }) { index ->
+                    val date = index + 1
+                    val entry = entries.firstOrNull { it.day == date } ?: GsmReportDayMileage(date)
+                    val displayedTotal = entry.displayedTotal
+                    val totalKm = entry.totalKm ?: 0L.takeIf { hasPreview && displayedTotal == null }
+                    GsmMileageRow(title = dateLabel(date), onClick = { selectedDay = date }, enabled = !loading) {
                         Column(horizontalAlignment = Alignment.End) {
                             entry.odometer?.let { Text("Одометр $it км", style = MaterialTheme.typography.bodySmall) }
-                            if (entry.totalKm != null) {
-                                Text("Итого ${entry.totalKm} км", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                            } else {
-                                entry.displayedTotal?.let { Text("Вручную · $it км", style = MaterialTheme.typography.bodySmall) }
+                            if (totalKm != null) {
+                                Text("Итого $totalKm км", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                            } else if (displayedTotal != null) {
+                                Text("Вручную · $displayedTotal км", style = MaterialTheme.typography.bodySmall)
                             }
                             entry.components.forEach { part ->
                                 Text("${part.label} · ${part.km} км", style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.End)
