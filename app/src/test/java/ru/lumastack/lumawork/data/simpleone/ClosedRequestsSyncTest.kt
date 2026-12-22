@@ -13,6 +13,70 @@ import ru.lumastack.lumawork.domain.simpleone.*
 import okhttp3.HttpUrl.Companion.toHttpUrl
 
 class ClosedRequestsSyncTest {
+    @Test fun `full list text needs no version or form and updates exported fields`() = runBlocking {
+        val preview = "x".repeat(497) + "..."
+        val full = "x".repeat(825) + " ИНН ТСП: 1234567890"
+        val calls = mutableListOf<String>()
+        val sync = SimpleOneClosedSyncClient("https://sd.test/v1", { url ->
+            calls += url.toHttpUrl().encodedPath
+            buildJsonObject { put("data", buildJsonObject { put("value", full) }) }
+        }, { "wide" }, { "monthly" })
+        val request = SimpleOneRequest("one", "REQ-one", description = preview, engineerComment = "ok",
+            tableFields = mapOf("Информация" to preview, "Прочее" to "keep"))
+        val result = sync.completeText(request)
+        assertEquals(listOf("/v1/list-cell-value/itsm_request/description/one"), calls)
+        assertEquals(full, result.description)
+        assertEquals(full, result.tableFields["Информация"])
+        assertEquals("keep", result.tableFields["Прочее"])
+        assertEquals("ok", result.engineerComment)
+        assertEquals("1234567890", closedMerchantTIN(result))
+    }
+
+    @Test fun `repeated preview uses one form for all long fields`() = runBlocking {
+        val preview = "x".repeat(497) + "..."
+        val full = "x".repeat(800)
+        var forms = 0
+        var cells = 0
+        val sync = SimpleOneClosedSyncClient("https://sd.test/v1", { url ->
+            val data = if ("/record/" in url) {
+                forms++
+                buildJsonObject {
+                    put("description", full); put("multicard_comment_ing", "comment $full")
+                    put("multicard_additional_information", "more $full"); put("closure_notes", "notes $full")
+                }
+            } else {
+                cells++
+                buildJsonObject { put("value", preview) }
+            }
+            buildJsonObject { put("data", data) }
+        }, { "wide" }, { "monthly" })
+        val result = sync.completeText(SimpleOneRequest("one", "REQ-one", description = preview,
+            engineerComment = preview, additionalInformation = preview, resolution = preview))
+        assertEquals(1, cells)
+        assertEquals(1, forms)
+        assertEquals(full, result.description)
+        assertEquals("comment $full", result.engineerComment)
+        assertEquals("more $full", result.additionalInformation)
+        assertEquals("notes $full", result.resolution)
+    }
+
+    @Test fun `partial or unauthorized text cannot be accepted as full`() = runBlocking {
+        val preview = "я".repeat(497) + "..."
+        for (unauthorized in listOf(false, true)) {
+            var forms = 0
+            val sync = SimpleOneClosedSyncClient("https://sd.test/v1", { url ->
+                if ("/record/" in url) forms++
+                if (unauthorized) throw SimpleOneFailure.Unauthorized
+                buildJsonObject { put("data", buildJsonObject { put("value", preview); put("description", preview) }) }
+            }, { "wide" }, { "monthly" })
+            val error = runCatching { sync.completeText(SimpleOneRequest("one", "REQ-one", description = preview)) }.exceptionOrNull()
+            if (unauthorized) {
+                assertTrue(error is SimpleOneFailure.Unauthorized)
+                assertEquals(0, forms)
+            } else assertEquals(422, (error as SimpleOneFailure.Http).status)
+        }
+    }
+
     @Test fun `unreadable malformed and display only versions use the authoritative cell`() = runBlocking {
         val version = "2026-11-09 12:00:00"
         for (raw in listOf(

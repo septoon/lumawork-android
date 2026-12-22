@@ -92,6 +92,7 @@ interface SimpleOneApi {
     suspend fun officeEquipmentDetails(item: OfficeEquipmentItem, authKey: String): OfficeEquipmentItem = item
     suspend fun requestDetails(request: SimpleOneRequest, authKey: String): SimpleOneRequest
     suspend fun statisticsDetails(request: SimpleOneRequest, authKey: String): SimpleOneRequest = requestDetails(request, authKey)
+    suspend fun completeClosedText(request: SimpleOneRequest, authKey: String): SimpleOneRequest = requestDetails(request, authKey)
     suspend fun coordinationRequests(region: CoordinationRegion, authKey: String): List<SimpleOneRequest>
     suspend fun returnEquipmentRequests(userId: String, authKey: String): List<SimpleOneRequest>
     suspend fun groupClosedRequestsPage(region: CoordinationRegion, page: Int, authKey: String, perPage: Int = 100, newestFirst: Boolean = false): GroupClosedRequestsPage = throw SimpleOneFailure.InvalidResponse
@@ -311,6 +312,9 @@ class OkHttpSimpleOneApi(
 
     override suspend fun statisticsDetails(request: SimpleOneRequest, authKey: String): SimpleOneRequest =
         closedSyncClient(authKey).completeForStatistics(request)
+
+    override suspend fun completeClosedText(request: SimpleOneRequest, authKey: String): SimpleOneRequest =
+        closedSyncClient(authKey).completeText(request)
 
     override suspend fun requestDetails(request: SimpleOneRequest, authKey: String): SimpleOneRequest {
         if (request.sysId.isBlank()) return request

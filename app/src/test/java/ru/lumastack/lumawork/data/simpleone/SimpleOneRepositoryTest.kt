@@ -518,6 +518,31 @@ class SimpleOneRepositoryTest {
         assertEquals(0, api.detailCalls)
     }
 
+    @Test fun `list recovery expands only previews and reports progress`() = runBlocking {
+        val record = request().copy(requestType = "returnEquip", registeredAt = "2026-10-27 10:00:00")
+        val preview = record.copy(sysId = "two", number = "REQ2", description = "a".repeat(497) + "...")
+        val api = FakeSimpleOneApi(closed = listOf(record, preview), closedDetail = { it.copy(description = "a".repeat(700)) })
+        val sessions = FakeSimpleOneSessionStore().apply { save(StoredSimpleOneSession("owner", "auth", "engineer")) }
+        val repo = SimpleOneRepository(api, sessions, FakeSimpleOneCache(), FakeSimpleOneSupplementalCache())
+        val progress = mutableListOf<String>()
+        val result = repo.refreshClosedArchive("owner", onProgress = { progress += it })
+        assertEquals(1, api.detailCalls)
+        assertEquals(700, result.requests.single { it.number == "REQ2" }.description.length)
+        assertTrue("Восстанавливаю архив: 1 из 1" in progress)
+    }
+
+    @Test fun `a repeated list preview cannot overwrite the saved archive`() = runBlocking {
+        val record = request().copy(requestType = "returnEquip", registeredAt = "2026-10-27 10:00:00", description = "a".repeat(700))
+        val old = ClosedSimpleOneArchive(listOf(record), isComplete = true, queryRevision = 2, syncUserId = "simple-user")
+        val cache = FakeSimpleOneSupplementalCache().apply { archives[ownerArchive] = old }
+        val sessions = FakeSimpleOneSessionStore().apply { save(StoredSimpleOneSession("owner", "auth", "engineer")) }
+        val api = FakeSimpleOneApi(closed = listOf(record.copy(description = "a".repeat(497) + "...")), closedDetail = { it })
+        val repo = SimpleOneRepository(api, sessions, FakeSimpleOneCache(), cache)
+        val error = runCatching { repo.refreshClosedArchive("owner", forceAuthoritativeBaseline = true) }.exceptionOrNull()
+        assertEquals(422, (error as SimpleOneFailure.Http).status)
+        assertEquals(old, cache.archives[ownerArchive])
+    }
+
     @Test fun `list fallback hydrates all incomplete records and preserves distinct external duplicates`() = runBlocking {
         val listed = listOf(
             request().copy(sysId = "one", number = "REQ1", incomingNumber = "SUTS-SAME", state = "Отклонена"),

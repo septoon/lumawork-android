@@ -176,6 +176,21 @@ class PaxArchiveCatalogTest {
         assertTrue(runCatching { prepare(source) }.isFailure)
     }
 
+    @Test fun `D230 accepts script list in a universal archive and rejects ambiguous scripts`() {
+        val d230Folder = "wrapper/base/Pax_Prolin_D230"
+        val standardScript = "$d230Folder/script_VSS.list"
+        val legacyScript = "$d230Folder/script.list"
+        val source = files().apply {
+            put(legacyScript, requireNotNull(remove(standardScript)))
+            putAll(files("Pax_Prolin_Nuxiums"))
+        }
+        assertEquals("9.8.7.123", prepare(source).expectedMainApp)
+        assertEquals("9.8.7.123", prepare(source, PaxModel.D270).expectedMainApp)
+
+        source[standardScript] = source.getValue(legacyScript)
+        assertTrue(runCatching { prepare(source) }.isFailure)
+    }
+
     @Test fun `mainapp only is valid and unproven versions stay unknown`() {
         val result = prepare(mapOf("Pax_Prolin_TTF/script_VSS.list" to "[app0]\npackage=next.aip\n".toByteArray(), "Pax_Prolin_TTF/next.aip" to zip(mapOf("binary" to byteArrayOf(1)))), PaxModel.Q25)
         assertNotNull(result.application); assertNull(result.expectedMainApp); assertNull(result.expectedOs)

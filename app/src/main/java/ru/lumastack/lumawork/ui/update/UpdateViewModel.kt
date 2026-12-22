@@ -14,6 +14,8 @@ import kotlinx.coroutines.withContext
 import ru.lumastack.lumawork.data.update.UpdateRelease
 import ru.lumastack.lumawork.data.update.UpdateRepository
 
+private const val READY_TO_INSTALL = "APK проверен. Подтвердите системную установку."
+
 data class UpdateState(val visible: Boolean = false, val busy: Boolean = false, val message: String = "",
     val release: UpdateRelease? = null, val progress: Float? = null, val file: File? = null, val waitingPermission: Boolean = false)
 
@@ -24,16 +26,24 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
     private var downloadJob: Job? = null
     init { check(manual = false) }
     fun check(manual: Boolean = true) {
-        if (mutable.value.busy) return
+        val previous = mutable.value
+        if (previous.busy) return
         mutable.value = UpdateState(visible = manual, busy = true, message = "Проверяем обновления…")
         viewModelScope.launch {
             try {
                 val release = repository.check()
                 val newer = release.isNewerThan(repository.code(repository.installed()))
-                mutable.value = UpdateState(visible = manual || newer, release = release.takeIf { newer }, message = if (newer) "Доступна версия ${release.versionName}" else "Установлена актуальная версия.")
+                val file = if (newer) repository.cachedUpdate(release) else null
+                val message = when {
+                    file != null -> READY_TO_INSTALL
+                    newer -> "Доступна версия ${release.versionName}"
+                    else -> "Установлена актуальная версия."
+                }
+                mutable.value = UpdateState(visible = manual || newer, release = release.takeIf { newer }, file = file, message = message)
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
-                mutable.value = UpdateState(visible = manual, message = e.message ?: "Не удалось проверить обновления.")
+                mutable.value = if (previous.file != null) previous.copy(visible = manual, message = READY_TO_INSTALL, waitingPermission = false)
+                    else UpdateState(visible = manual, message = e.message ?: "Не удалось проверить обновления.")
             }
         }
     }
@@ -44,7 +54,7 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
         downloadJob = viewModelScope.launch {
             try {
                 val file = repository.download(release) { progress -> mutable.value = mutable.value.copy(progress = progress) }
-                mutable.value = mutable.value.copy(busy = false, progress = null, file = file, message = "APK проверен. Подтвердите системную установку.")
+                mutable.value = mutable.value.copy(busy = false, progress = null, file = file, message = READY_TO_INSTALL)
             } catch (e: Exception) {
                 if (e is CancellationException) {
                     mutable.value = UpdateState(visible = true, release = release, message = "Загрузка отменена.")

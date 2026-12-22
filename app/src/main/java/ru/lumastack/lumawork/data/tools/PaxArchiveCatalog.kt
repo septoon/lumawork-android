@@ -268,7 +268,10 @@ object PaxArchiveCatalog {
     }
 
     private fun selectProlin(zip: ZipFile, entries: Map<String, ZipEntry>, model: PaxModel): Selection {
-        val scripts = entries.keys.filter { it.substringAfterLast('/') == "script_VSS.list" }
+        val scripts = entries.keys.filter { path ->
+            val name = path.substringAfterLast('/')
+            name == "script_VSS.list" || (model == PaxModel.D230 && name == "script.list")
+        }
         require(scripts.size == 1) { "Нужен один список установки выбранной модели" }
         val script = scripts.single()
         val base = script.substringBeforeLast('/', "").let { if (it.isEmpty()) "" else "$it/" }

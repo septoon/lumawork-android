@@ -20,6 +20,7 @@ class UpdateRepository(private val context: Context) {
     private val client = OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS).callTimeout(5, TimeUnit.MINUTES)
         .followRedirects(false).followSslRedirects(false).build()
+    private val updateFile get() = File(context.cacheDir, "updates/update.apk")
     @Suppress("DEPRECATION")
     fun installed(): PackageInfo = context.packageManager.getPackageInfo(context.packageName, signatureFlags())
     @Suppress("DEPRECATION")
@@ -55,14 +56,29 @@ class UpdateRepository(private val context: Context) {
             UpdateRelease.parse(bytes.toString(Charsets.UTF_8))
         }
     }
+    suspend fun cachedUpdate(release: UpdateRelease): File? = withContext(Dispatchers.IO) {
+        verifiedCachedUpdate(release)
+    }
+
+    private fun verifiedCachedUpdate(release: UpdateRelease): File? {
+        val file = updateFile
+        if (!file.isFile) return null
+        return try {
+            verifyArchive(file, release)
+            file
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     suspend fun download(release: UpdateRelease, progress: (Float) -> Unit): File = withContext(Dispatchers.IO) {
         check(release.isNewerThan(code(installed()))) { "Эта версия уже установлена." }
         check(release.minSdk <= Build.VERSION.SDK_INT) { "Обновление несовместимо с этой версией Android." }
-        val dir = File(context.cacheDir, "updates").apply { mkdirs() }
+        verifiedCachedUpdate(release)?.let { return@withContext it }
+        val target = updateFile
+        val dir = requireNotNull(target.parentFile).apply { mkdirs() }
         check(dir.usableSpace > release.size * 2) { "Недостаточно свободного места для обновления." }
-        val target = File(dir, "update.apk")
         val part = File(dir, "update.part")
-        target.delete()
         try {
             val call = client.newCall(Request.Builder().url(release.downloadUrl).build())
             activeDownload = call

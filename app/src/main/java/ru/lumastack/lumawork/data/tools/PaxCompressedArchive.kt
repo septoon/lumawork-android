@@ -7,6 +7,7 @@ import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
 import java.util.Locale
+import java.util.zip.Deflater
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import me.zhanghai.android.libarchive.Archive
@@ -76,7 +77,9 @@ internal object PaxCompressedArchive {
             val names = mutableSetOf<String>()
             var entries = 0
             var total = 0L
-            ZipOutputStream(LimitedOutput(destination.outputStream(), MAX_FILE).buffered()).use { zip ->
+            // The temporary ZIP can be larger than the source RAR or any single entry.
+            ZipOutputStream(LimitedOutput(destination.outputStream(), MAX_TOTAL).buffered()).use { zip ->
+                zip.setLevel(Deflater.BEST_SPEED)
                 val bytes = ByteArray(32768)
                 val buffer = ByteBuffer.wrap(bytes)
                 while (true) {

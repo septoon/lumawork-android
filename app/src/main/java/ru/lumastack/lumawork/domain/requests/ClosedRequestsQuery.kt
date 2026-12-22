@@ -225,7 +225,8 @@ fun normalizedClosedAddress(raw: String, forMap: Boolean = false): String {
     for ((i, part) in parts.withIndex()) {
         val component = localityKey(part)
         if (component.matches(postcode) || component == "россия" || component == "рф") continue
-        if (component in listOf("республика крым", "крым", "респ. крым", "респ крым", "крым респ")) {
+        val regionKey = component.replace(".", "").trim().replace(addressSpaces, " ")
+        if (regionKey in listOf("республика крым", "крым", "респ крым", "крым респ")) {
             region = "крым"
             continue
         }

@@ -34,6 +34,17 @@ internal fun closedMerchantTIN(request: SimpleOneRequest): String {
     return resolvedClosedMerchantTIN("", request.description + "\n" + request.additionalInformation)
 }
 
+private fun String.isClosedPreview() = length in 497..503 && (endsWith("...") || endsWith("…"))
+private fun String.needsExpansion() = length >= 500 || isClosedPreview()
+
+internal fun SimpleOneRequest.needsClosedText() =
+    description.needsExpansion() || engineerComment.needsExpansion() ||
+        additionalInformation.needsExpansion() || resolution.needsExpansion()
+
+internal fun SimpleOneRequest.hasClosedPreview() =
+    description.isClosedPreview() || engineerComment.isClosedPreview() ||
+        additionalInformation.isClosedPreview() || resolution.isClosedPreview()
+
 /** Bounded incremental scan with authoritative cell fallback for incomplete list rows. */
 internal class SimpleOneClosedSyncClient(
     private val origin: String,
@@ -58,7 +69,8 @@ internal class SimpleOneClosedSyncClient(
         fun normalized(raw: String?, context: ru.lumastack.lumawork.domain.analytics.RankingDateContext?): String? =
             if (raw == null || context == null) null else ru.lumastack.lumawork.domain.analytics.parseRankingDate(raw, context)
                 ?.atZone(ru.lumastack.lumawork.domain.analytics.workStatisticsZone)?.toOffsetDateTime()?.toString()
-        return parsed.copy(rankingDates = fetched.copy(
+        return parsed.copy(description = row["Информация"].orEmpty(),
+            additionalInformation = row["Доп. информация"].orEmpty(), rankingDates = fetched.copy(
             completedAt = normalized(from?.completedAt, from?.context) ?: fetched.completedAt,
             resolvedAt = normalized(from?.resolvedAt, from?.context) ?: fetched.resolvedAt,
             closedAt = normalized(from?.closedAt, from?.context) ?: fetched.closedAt))
@@ -212,27 +224,64 @@ internal class SimpleOneClosedSyncClient(
             .addPathSegment(column).addPathSegment(id).build()
         val data = get(url.toString())["data"] as? JsonObject ?: throw SimpleOneFailure.InvalidResponse
         if (!readable(data) || "value" !in data) throw SimpleOneFailure.InvalidResponse
-        return fieldValue(data["value"], false)
+        val value = fieldValue(data["value"], false)
+        return if (value.isClosedPreview()) databaseValue(data["value"]).takeIf { it.length > value.length } ?: value else value
+    }
+
+    private suspend fun readDetail(id: String): JsonObject {
+        val raw = simpleOneRecordItem(get("$origin/record/itsm_request/$id?open_first_rel_list=0"))
+            ?: throw SimpleOneFailure.InvalidResponse
+        val flat = flattenSimpleOneRecord(raw).toMutableMap()
+        (raw["sections"] as? JsonArray)?.filterIsInstance<JsonObject>()?.forEach { section ->
+            (section["elements"] as? JsonArray)?.filterIsInstance<JsonObject>()?.forEach { element ->
+                if (element["read_access"] == JsonPrimitive(false)) {
+                    listOf("sys_column_name", "system_name", "name").map { element.field(it) }
+                        .filter(String::isNotBlank).forEach { flat[it] = buildJsonObject { put("read_access", false) } }
+                }
+            }
+        }
+        return JsonObject(flat)
+    }
+
+    // Both list recovery and deltas use the same cell fallback. At most one form per row.
+    private suspend fun expandText(
+        row: MutableMap<String, String>, id: String, existing: JsonObject?,
+        fromList: (String) -> Boolean,
+    ): JsonObject? {
+        var detail = existing
+        for ((column, title) in textColumns) {
+            val value = row[title].orEmpty()
+            if (!value.needsExpansion() || (!fromList(column) && !value.isClosedPreview())) continue
+            fun formText(): String? = detail?.get(column)?.takeIf { readable(it) }
+                ?.let { fieldValue(it, false) }?.takeIf { it.isNotBlank() && !it.isClosedPreview() }
+            row[title] = formText() ?: try {
+                cell(column, id).takeIf { it.isNotBlank() && !it.isClosedPreview() }
+                    ?: throw SimpleOneFailure.Http(422, "SimpleOne вернул неполное поле «$title». Архив не изменён.")
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (unauthorized: SimpleOneFailure.Unauthorized) { throw unauthorized }
+            catch (error: Exception) {
+                currentCoroutineContext().ensureActive()
+                if (detail == null) detail = readDetail(id)
+                formText() ?: throw error
+            }
+        }
+        return detail
+    }
+
+    suspend fun completeText(request: SimpleOneRequest): SimpleOneRequest {
+        if (request.sysId.isBlank()) throw SimpleOneFailure.InvalidResponse
+        val row = mutableMapOf("Информация" to request.description, "Комментарий инженера" to request.engineerComment,
+            "Доп. информация" to request.additionalInformation, "Решение" to request.resolution)
+        expandText(row, request.sysId, null) { true }
+        return request.copy(description = row.getValue("Информация"), engineerComment = row.getValue("Комментарий инженера"),
+            additionalInformation = row.getValue("Доп. информация"), resolution = row.getValue("Решение"),
+            tableFields = request.tableFields + row.filter { (key, value) -> value.isNotBlank() && key in request.tableFields })
     }
 
     private suspend fun completeRow(item: JsonObject, id: String): Map<String, String> {
         val row = linkedMapOf<String, String>("sys_id" to id)
         var detail: JsonObject? = null
-        suspend fun details(): JsonObject {
-            detail?.let { return it }
-            val raw = simpleOneRecordItem(get("$origin/record/itsm_request/$id?open_first_rel_list=0"))
-                ?: throw SimpleOneFailure.InvalidResponse
-            val flat = flattenSimpleOneRecord(raw).toMutableMap()
-            (raw["sections"] as? JsonArray)?.filterIsInstance<JsonObject>()?.forEach { section ->
-                (section["elements"] as? JsonArray)?.filterIsInstance<JsonObject>()?.forEach { element ->
-                    if (element["read_access"] == JsonPrimitive(false)) {
-                        listOf("sys_column_name", "system_name", "name").map { element.field(it) }
-                            .filter(String::isNotBlank).forEach { flat[it] = buildJsonObject { put("read_access", false) } }
-                    }
-                }
-            }
-            return JsonObject(flat).also { detail = it }
-        }
+        suspend fun details() = detail ?: readDetail(id).also { detail = it }
         for ((column, title) in columns) {
             var raw = item[column]
             if (!readable(raw)) {
@@ -257,27 +306,18 @@ internal class SimpleOneClosedSyncClient(
             }
         }
         row["Модель терминала"] = item.field("terminal_model")
-        var tin = normalizedClientCommentTIN(item.field("multicard_merchant_tin", "multicard_tsp_inn", "merchant_tin", "inn_tsp", "ИНН ТСП"))
+        detail = expandText(row, id, detail) { readable(item[it]) }
+        var tin = resolvedClosedMerchantTIN(item.field("multicard_merchant_tin", "multicard_tsp_inn", "merchant_tin", "inn_tsp", "ИНН ТСП"),
+            row["Информация"].orEmpty())
         if (tin.isBlank()) {
             val record = details()
             tin = resolvedClosedMerchantTIN(record.field("multicard_merchant_tin", "multicard_tsp_inn", "merchant_tin", "inn_tsp", "ИНН ТСП"),
                 record.field("description"))
-            record.field("description").takeIf(String::isNotBlank)?.let { row["Информация"] = it }
-        }
-        if (tin.isNotBlank()) row["ИНН ТСП"] = tin
-        for ((column, title) in textColumns) {
-            val value = row[title].orEmpty()
-            if (value.length < 500 && !(value.length >= 497 && value.endsWith("..."))) continue
-            row[title] = try { cell(column, id) }
-            catch (cancelled: CancellationException) { throw cancelled }
-            catch (unauthorized: SimpleOneFailure.Unauthorized) { throw unauthorized }
-            catch (error: Exception) {
-                val raw = details()[column]
-                val full = fieldValue(raw, false)
-                if (!readable(raw) || (full.isBlank() && value.isNotBlank())) throw error
-                full
+            if (row["Информация"].isNullOrBlank()) {
+                record.field("description").takeUnless { it.isClosedPreview() }?.let { row["Информация"] = it }
             }
         }
+        if (tin.isNotBlank()) row["ИНН ТСП"] = tin
         // Some API presets expose a separate execution field in addition to resolved_at.
         // Retain its higher priority; its UTC context is carried into the ranking adapter.
         for (column in listOf("completed_at", "completion_time", "multicard_completed_at")) {

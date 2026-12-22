@@ -10,6 +10,16 @@ import org.junit.Test
 import ru.lumastack.lumawork.domain.simpleone.SimpleOneRequest
 
 class ClosedRequestsQueryTest {
+    @Test fun crimeaRegionAbbreviationsKeepDzhankoyStreetAndHouse() {
+        for (region in listOf("КРЫМ РЕСП.", "Крым респ", "Крым респ..", "Респ Крым", "Респ. Крым", "  рЕсП.   КРЫМ ")) {
+            val prefix = "$region, ДЖАНКОЙСКИЙ Р-Н"
+            assertEquals("Джанкой, Маслово, ул. Мира, д. 17/2А",
+                normalizedClosedAddress("$prefix, С. МАСЛОВО, ул. Мира, д. 17/2А"))
+            assertEquals("Джанкой, Краснодольное, УЛ. САДОВАЯ, 9Б",
+                normalizedClosedAddress("$prefix, С. КРАСНОДОЛЬНОЕ, УЛ. САДОВАЯ, 9Б"))
+        }
+    }
+
     @Test fun fullLocalityDirectory() {
         val json = javaClass.getResourceAsStream("/crimea-localities.json")!!.bufferedReader().use { it.readText() }
         val rows = Json.parseToJsonElement(json).jsonObject.getValue("localities").jsonArray

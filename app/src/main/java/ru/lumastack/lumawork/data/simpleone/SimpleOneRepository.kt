@@ -308,7 +308,7 @@ class SimpleOneRepository(
             }
             onProgress("Проверяю поля архива: ${listed.size} заявок…")
             android.util.Log.i("SimpleOneSync", "baseline received=${listed.size} source=$source")
-            val completed = completeClosedArchive(ownerUserId, session, currentUser.sysId, listed, onProgress)
+            val completed = completeClosedArchive(ownerUserId, session, currentUser.sysId, listed, source, onProgress)
             val records = withContext(Dispatchers.Default) {
                 val existing = previous?.requests.orEmpty()
                 val merged = existing.associateBy { it.number }.toMutableMap()
@@ -457,6 +457,7 @@ class SimpleOneRepository(
         session: StoredSimpleOneSession,
         userId: String,
         listed: List<SimpleOneRequest>,
+        source: ClosedArchiveSource,
         onProgress: (String) -> Unit,
     ): List<SimpleOneRequest> {
         // Exports from older server presets may omit sys_id; resolve only their canonical REQ numbers.
@@ -471,18 +472,25 @@ class SimpleOneRepository(
                 record.mergeMissing(identity).copy(source = SimpleOneRequestSource.Closed)
             } else record.copy(source = SimpleOneRequestSource.Closed)
         }
-        val incomplete = records.filter { it.needsClosedDetails() }
+        val incomplete = records.filter { it.needsClosedDetails() ||
+            (source == ClosedArchiveSource.ListApi && it.needsClosedText()) }
         if (incomplete.isEmpty()) return records
         val completed = mutableMapOf<String, SimpleOneRequest>()
-        onProgress("Дополнение полей архива: 0 из ${incomplete.size}")
+        onProgress("Восстанавливаю архив: 0 из ${incomplete.size}")
         for (batch in incomplete.chunked(4)) {
             currentCoroutineContext().ensureActive()
             if (storedSession(owner) != session) throw CancellationException("SimpleOne session changed")
             val details = coroutineScope {
                 batch.map { record -> async {
-                    val detailed = (if (workStatistics != null) api.statisticsDetails(record, session.authKey)
-                        else api.requestDetails(record, session.authKey)).mergeMissing(record)
+                    val detailed = when {
+                        !record.needsClosedDetails() -> api.completeClosedText(record, session.authKey)
+                        workStatistics != null -> api.statisticsDetails(record, session.authKey)
+                        else -> api.requestDetails(record, session.authKey)
+                    }.mergeMissing(record)
                     if (detailed.id != record.id || detailed.number != record.number) throw SimpleOneFailure.InvalidResponse
+                    if (source == ClosedArchiveSource.ListApi && detailed.hasClosedPreview()) {
+                        throw SimpleOneFailure.Http(422, "SimpleOne вернул обрезанный текст заявки. Архив не изменён.")
+                    }
                     if (detailed.closedRequestType().isBlank() ||
                         detailed.closedCompletionTime().isBlank() && detailed.closedRegistrationTime().isBlank()) {
                         throw SimpleOneFailure.Http(422, "SimpleOne не вернул тип или дату заявки ${record.number}. Архив не обновлён; сохранённые данные остаются на устройстве.")
@@ -494,7 +502,7 @@ class SimpleOneRepository(
                 } }.awaitAll()
             }
             details.forEach { completed[it.id] = it }
-            onProgress("Дополнение полей архива: ${completed.size} из ${incomplete.size}")
+            onProgress("Восстанавливаю архив: ${completed.size} из ${incomplete.size}")
         }
         return records.map { completed[it.id] ?: it }
     }
