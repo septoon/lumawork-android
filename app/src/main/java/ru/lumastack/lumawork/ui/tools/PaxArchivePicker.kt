@@ -19,30 +19,33 @@ import ru.lumastack.lumawork.ui.theme.AppModalSheet
 import ru.lumastack.lumawork.ui.theme.AppModalHeader
 
 @Composable
-internal fun PaxArchivePicker(state: ToolsUiState, onClose: () -> Unit, onNavigate: (String) -> Unit,
+internal fun FirmwareArchivePicker(state: ToolsUiState, onClose: () -> Unit, onNavigate: (String) -> Unit,
     onDownload: (FtpItem) -> Unit, onSaved: (String) -> Unit,
 ) {
-    val kind = state.archivePicker ?: return
-    val root = kind.ftpPathFor(state.paxModel)
+    val kind = state.archivePicker
+    val v10 = state.v10ArchivePicker
+    val root = if (v10) V10_FTP else kind?.ftpPathFor(state.paxModel) ?: return
+    val title = if (v10) "UniTodi V10 · FTP" else "${state.paxModel.title} · ${kind?.title}"
+    fun matches(name: String) = if (v10) name.equals(V10_ZIP, true) else name.isPaxArchiveName()
     var query by rememberSaveable(state.paxModel, kind, state.ftpPath) { mutableStateOf("") }
-    val items = state.ftpItems.filter { (it.isDirectory || it.name.isPaxArchiveName()) && it.name.contains(query.trim(), true) }
+    val items = state.ftpItems.filter { (if (it.isDirectory) !v10 else matches(it.name)) && it.name.contains(query.trim(), true) }
         .sortedWith(compareByDescending<FtpItem> { it.isDirectory }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name })
-    val saved = state.files.filter { !it.downloading && it.remotePath?.startsWith(root + "/") == true && it.name.isPaxArchiveName() && it.name.contains(query.trim(), true) }
+    val saved = state.files.filter { !it.downloading && it.remotePath?.startsWith(root + "/") == true && matches(it.name) && it.name.contains(query.trim(), true) }
     AppModalSheet(onDismiss = onClose) {
-        Column(Modifier.fillMaxWidth().fillMaxHeight(.94f).padding(horizontal = 16.dp).padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            AppModalHeader("${state.paxModel.title} · ${kind.title}", onClose)
-            Text("Выберите архив. Приложение скачает его и подготовит файлы для этой модели.", style = MaterialTheme.typography.bodySmall)
+        Column(Modifier.fillMaxWidth().then(if (v10) Modifier else Modifier.fillMaxHeight(.94f)).padding(horizontal = 16.dp).padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            AppModalHeader(title, onClose)
+            Text(if (v10) "$V10_ZIP · после загрузки приложение распакует и проверит три файла." else "Выберите архив. Приложение скачает его и подготовит файлы для этой модели.", style = MaterialTheme.typography.bodySmall)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (state.ftpPath != root) IconButton(onClick = { onNavigate(state.ftpPath.substringBeforeLast('/')) }) {
                     Icon(Icons.Outlined.ArrowBack, "На уровень выше")
                 }
-                Text(state.ftpPath.removePrefix(root).ifBlank { if (kind == PaxArchiveKind.Prolin) "POSLoader" else "Прошивки" },
+                Text(if (v10) root else state.ftpPath.removePrefix(root).ifBlank { if (kind == PaxArchiveKind.Prolin) "POSLoader" else "Прошивки" },
                     modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, maxLines = 3)
                 IconButton(onClick = { onNavigate(state.ftpPath) }, enabled = !state.ftpLoading) { Icon(Icons.Outlined.Refresh, "Обновить каталог") }
             }
             if (state.ftpLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
             state.ftpError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-            LazyColumn(Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            LazyColumn(Modifier.fillMaxWidth().then(if (v10) Modifier.heightIn(max = 320.dp) else Modifier.weight(1f)), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (saved.isNotEmpty()) {
                     item { Text("Уже скачаны", style = MaterialTheme.typography.labelLarge) }
                     items(saved, key = { "saved:${it.id}" }) { file ->
@@ -62,7 +65,7 @@ internal fun PaxArchivePicker(state: ToolsUiState, onClose: () -> Unit, onNaviga
                 if (items.isEmpty() && saved.isEmpty() && !state.ftpLoading && state.ftpError == null)
                     item { Text("Архивы не найдены.", style = MaterialTheme.typography.bodyMedium) }
             }
-            AppTextField(query, { query = it }, "Поиск архива или папки", search = true, singleLine = true)
+            if (!v10) AppTextField(query, { query = it }, "Поиск архива или папки", search = true, singleLine = true)
         }
     }
 }

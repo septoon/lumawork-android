@@ -55,7 +55,11 @@ fun ToolsRoute(owner: String, token: String, repository: FtpRepository,
     var importKind by rememberSaveable(owner) { mutableStateOf(PaxArchiveKind.Firmware) }
     var otherHistoryExpanded by rememberSaveable(owner) { mutableStateOf(false) }
     var pendingDelete by remember(owner) { mutableStateOf<FirmwareHistoryRecord?>(null) }
-    val firmwareHistory = remember(state.snapshot.history) { state.snapshot.firmwareHistory() }
+    val v10 by model.v10.state.collectAsStateWithLifecycle()
+    val activeV10 = v10.progress?.takeIf { it.active }?.id
+    val firmwareHistory = remember(state.snapshot.history, activeV10) {
+        state.snapshot.firmwareHistory().filterNot { it.id == activeV10 }
+    }
     val otherHistory = remember(state.snapshot.history) { state.snapshot.nonFirmwareHistory() }
     val historyZone = ZoneId.systemDefault()
     val today = LocalDate.now(historyZone)
@@ -121,7 +125,7 @@ fun ToolsRoute(owner: String, token: String, repository: FtpRepository,
                                 onRecover = model.mtk::recoverFirmware,
                                 onReset=model::resetMtkFirmware)
                         }
-                        ToolsSection.Morefun -> item { ToolCard("Morefun") { Text("Скоро..") } }
+                        ToolsSection.Morefun -> item { V10Panel(model, state, usb, v10) }
                         ToolsSection.History -> {
                             val editing = !state.loading && !state.checking
                             if (firmwareHistory.isEmpty() && !state.loading) item { Text("История прошивок пуста.") }
@@ -157,8 +161,13 @@ fun ToolsRoute(owner: String, token: String, repository: FtpRepository,
         }
     }
     } // Tools-only palette; shell and other app routes retain their own theme.
+    if (state.v10ArchivePicker) {
+        FirmwareArchivePicker(state, model::closeArchivePicker, model::navigateArchiveFtp,
+            onDownload = { item -> model.closeArchivePicker(); model.v10.download(item) },
+            onSaved = { id -> model.closeArchivePicker(); model.v10.saved(id) })
+    }
     if (state.archivePicker != null) {
-        PaxArchivePicker(state, model::closeArchivePicker, model::navigateArchiveFtp, model::downloadArchive,
+        FirmwareArchivePicker(state, model::closeArchivePicker, model::navigateArchiveFtp, model::downloadArchive,
             onSaved = { id -> val kind = state.archivePicker!!; model.closeArchivePicker(); model.prepareFirmwareFromFtp(id, kind) })
     }
     if (state.mtkArchivePicker) MtkArchivePicker(state, model::closeArchivePicker,

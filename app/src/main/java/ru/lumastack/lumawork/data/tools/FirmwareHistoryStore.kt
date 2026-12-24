@@ -44,6 +44,12 @@ internal class FirmwareHistoryStore(private val store: ToolsStore) {
         record(owner, ToolsEvent(inspection.operationId, inspection.updatedAt, kind, detail, firmware = info), bootConfirmation)
     }
 
+    suspend fun recordV10(owner: String, event: ToolsEvent) = update(owner) { snapshot ->
+        if (event.id in snapshot.deletedFirmwareOperations) return@update snapshot
+        val history = listOf(event) + snapshot.history.filterNot { it.id == event.id }
+        snapshot.copy(history = history.take(500))
+    }
+
     suspend fun delete(owner: String, operationId: String): Boolean = update(owner) { snapshot ->
         val kept = snapshot.history.filterNot { it.firmwareInfo() != null && it.firmwareOperationId() == operationId }
         if (kept.size == snapshot.history.size) snapshot else snapshot.copy(

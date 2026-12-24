@@ -32,6 +32,7 @@ data class ToolsUiState(
     val library: PaxLibrarySnapshot = PaxLibrarySnapshot(), val archiveDownload: FtpTransfer? = null,
     val archivePicker: PaxArchiveKind? = null, val ftpPath: String = "", val ftpItems: List<FtpItem> = emptyList(),
     val ftpLoading: Boolean = false, val ftpError: String? = null,
+    val v10ArchivePicker: Boolean = false,
     val mtkArchivePicker: Boolean = false, val mtkDownload: FtpTransfer? = null,
     val firmwareResetting: Boolean = false,
 )
@@ -65,6 +66,7 @@ class ToolsViewModel(context: Context, private val ftp: FtpRepository, private v
         catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { notice("Не удалось сохранить событие USB в историю.") }
     } }
+    internal val v10 = V10Controller(this.context, owner, ftp, { token }, viewModelScope, usb) { refresh(verifyHash = false) }
     init {
         viewModelScope.launch { terminalOperationGate.owner.collect { lease -> mutable.update { it.copy(globalInstallBusy = lease != null) } } }
         initialization = viewModelScope.launch {
@@ -180,6 +182,11 @@ class ToolsViewModel(context: Context, private val ftp: FtpRepository, private v
     }
     fun importMtkFirmware(uri: Uri) = mtk.preparePackage { requireNotNull(context.contentResolver.openInputStream(uri)) { "Не удалось открыть ZIP." } }
     fun prepareMtkFromFtp(id: String) = mtk.preparePackage { requireNotNull(transfers.savedFile(owner, id)) { "Файл FTP недоступен." }.inputStream() }
+    fun openV10ArchivePicker() {
+        if (state.value.globalInstallBusy || v10.state.value.loading || v10.state.value.ready) return
+        mutable.update { it.copy(v10ArchivePicker = true, archivePicker = null, mtkArchivePicker = false, ftpItems = emptyList(), ftpError = null) }
+        navigateArchiveFtp(V10_FTP)
+    }
     fun openMtkArchivePicker() {
         if (state.value.globalInstallBusy || mtk.state.value.loading || state.value.mtkDownload != null) return
         mutable.update { it.copy(mtkArchivePicker = true, archivePicker = null, ftpItems = emptyList(), ftpError = null) }
@@ -258,9 +265,13 @@ class ToolsViewModel(context: Context, private val ftp: FtpRepository, private v
         mutable.update { it.copy(archivePicker = kind, ftpItems = emptyList(), ftpError = null) }
         navigateArchiveFtp(kind.ftpPathFor(state.value.paxModel))
     }
-    fun closeArchivePicker() { catalogWork?.cancel(); mutable.update { it.copy(archivePicker = null, mtkArchivePicker = false, ftpLoading = false) } }
+    fun closeArchivePicker() { catalogWork?.cancel(); mutable.update { it.copy(archivePicker = null, mtkArchivePicker = false, v10ArchivePicker = false, ftpLoading = false) } }
     fun navigateArchiveFtp(path: String) {
-        val root = state.value.archivePicker?.ftpPathFor(state.value.paxModel) ?: if (state.value.mtkArchivePicker) MTK_P8_FTP_PATH else return
+        val root = when {
+            state.value.v10ArchivePicker -> V10_FTP
+            state.value.mtkArchivePicker -> MTK_P8_FTP_PATH
+            else -> state.value.archivePicker?.ftpPathFor(state.value.paxModel) ?: return
+        }
         val normalized = normalizeFtpPath(path)
         if (normalized != root && !normalized.startsWith(root + "/")) return
         catalogWork?.cancel()

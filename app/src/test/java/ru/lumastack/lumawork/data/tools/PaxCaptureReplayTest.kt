@@ -20,7 +20,7 @@ class PaxCaptureReplayTest {
         val root = System.getenv("PAX_D230_CAPTURE_DIR")?.let(::File)
         assumeTrue("Set PAX_D230_CAPTURE_DIR to the private D230 reference folder", root?.isDirectory == true)
         val source = requireNotNull(root)
-        val packets = packets(File(source, "pax_d230_full_update.pcapng").readBytes())
+        val packets = UsbCapture.packets(File(source, "pax_d230_full_update.pcapng").readBytes())
         assertEquals(42_325, packets.size)
         val devices = packets.filter { it.transfer == 2 && it.payload.size >= 18 &&
             it.payload.copyOfRange(0, 2).contentEquals(byteArrayOf(18, 1)) &&
@@ -28,7 +28,7 @@ class PaxCaptureReplayTest {
         assertEquals(2, devices.size) // USB re-enumerates after the captured reboot.
         val groups = packets.filter { it.device in devices && it.transfer == 3 && it.payload.isNotEmpty() &&
             (it.endpoint == 1 && it.info and 1 == 0 || it.endpoint == 129 && it.info and 1 == 1) }.groupBy { it.device to it.endpoint }
-        val trace = mutableListOf<Pair<Packet, PaxMessage>>()
+        val trace = mutableListOf<Pair<UsbCapture.Packet, PaxMessage>>()
         var frames = 0
         for (group in groups.values) {
             val outer = PaxFrameDecoder(); val inner = PaxMessageDecoder()
@@ -143,7 +143,7 @@ class PaxCaptureReplayTest {
             Expected("Прошивка Pax Q25/pax_q25_termassist_full_update.pcapng", 35_641, 17_751, 1_706, 0x1234, 0x0101),
         )
         for (capture in expected) {
-            val packets = packets(File(requireNotNull(directory), capture.file).readBytes())
+            val packets = UsbCapture.packets(File(requireNotNull(directory), capture.file).readBytes())
             assertEquals(capture.file, capture.packets, packets.size)
             val devices = packets.filter { it.transfer == 2 && it.payload.size >= 18 &&
                 it.payload[0] == 18.toByte() && it.payload[1] == 1.toByte() &&
@@ -198,8 +198,11 @@ class PaxCaptureReplayTest {
 
     private data class Expected(val file: String, val packets: Int, val frames: Int, val messages: Int,
         val vendor: Int = 0x2FB8, val product: Int = 0x1101)
-    private data class Packet(val device: Pair<Int, Int>, val endpoint: Int, val transfer: Int, val info: Int, val payload: ByteArray, val index: Int)
-    private fun packets(bytes: ByteArray): List<Packet> {
+}
+
+internal object UsbCapture {
+    data class Packet(val device: Pair<Int, Int>, val endpoint: Int, val transfer: Int, val info: Int, val payload: ByteArray, val index: Int)
+    fun packets(bytes: ByteArray): List<Packet> {
         val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
         val packets = mutableListOf<Packet>()
         var offset = 0
