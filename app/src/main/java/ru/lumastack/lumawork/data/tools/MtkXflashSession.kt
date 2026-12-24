@@ -92,6 +92,8 @@ internal class MtkXflashWriter(private val codec: MtkXflashCodec, private val wr
             }
             require(hash()==image.sha256 && file.length()==image.size) { "Образ ${image.file.name} изменился перед DOWNLOAD." }
             file.seek(0)
+            val trace = codec.diagnostics
+            trace?.stage = "DOWNLOAD"
             word(0x10001); codec.expectSuccess()
             send(image.partitionName.toByteArray(Charsets.US_ASCII))
             send(ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putLong(image.size).array()); codec.expectSuccess()
@@ -99,16 +101,29 @@ internal class MtkXflashWriter(private val codec: MtkXflashCodec, private val wr
             while(done<image.size) {
                 checkpoint()
                 val count=minOf(buffer.size.toLong(),image.size-done).toInt()
+                val started = System.nanoTime()
+                trace?.block = done
+                trace?.payload = 0
+                trace?.stage = "Чтение образа и расчёт суммы"
                 file.readFully(buffer,0,count)
                 digest.update(buffer,0,count)
                 var checksum=0
                 for(i in 0 until count) checksum=(checksum+(buffer[i].toInt() and 255)) and 0xffff
+                trace?.stage = "Заголовок блока и сумма"
                 word(0);word(checksum)
-                codec.writePayload(ByteArrayInputStream(buffer,0,count),count.toLong());codec.expectSuccess()
+                trace?.stage = "Отправка блока"
+                codec.writePayload(ByteArrayInputStream(buffer,0,count),count.toLong(), imageBlock = true)
+                val ackStart = System.nanoTime()
+                trace?.stage = "Ожидание ACK блока"
+                codec.expectSuccess()
+                val acknowledgedAt = System.nanoTime()
+                trace?.confirmed(acknowledgedAt - started, acknowledgedAt - ackStart)
                 done+=count; confirmed(done)
             }
+            trace?.stage = "Итоговая проверка SHA-256"
             val sentHash=digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
             require(sentHash==image.sha256 && file.length()==image.size) { "Образ изменился во время DOWNLOAD. Требуется восстановление." }
+            trace?.stage = "Итоговый ACK раздела"
             codec.expectSuccess() // Mandatory final partition acknowledgement, distinct from the last block.
         }
     }

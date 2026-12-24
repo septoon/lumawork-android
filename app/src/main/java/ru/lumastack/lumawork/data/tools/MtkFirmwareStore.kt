@@ -65,7 +65,7 @@ internal fun cleanupMtkImports(root: File, referencedPackage: File?) {
     }
 
     internal fun logFirmware(time: Long, message: String = detail): MtkInstallState =
-        if (startedAt > 0L) copy(firmwareLog = firmwareLog.appendFirmwareLog(time, message)) else this
+        if (startedAt > 0L) copy(firmwareLog = firmwareLog.appendFirmwareLog(time, message, limit = 384)) else this
 
     internal fun keepRecoveryCheckpoint(): MtkInstallState {
         val hash = packageHash ?: return this

@@ -16,6 +16,27 @@ internal class MtkFakeIo(bytes: ByteArray = byteArrayOf(), private val chunk: In
     override fun close() { closed = true }
 }
 class MtkProtocolTest {
+    @Test fun failed_output_preserves_partial_transfer_and_does_not_retry() {
+        var calls = 0
+        val io = object : MtkBulkIo {
+            override fun read(bytes: ByteArray, offset: Int, count: Int, timeoutMs: Int) = error("unexpected read")
+            override fun write(bytes: ByteArray, offset: Int, count: Int) = if (++calls == 1) 512 else -1
+            override fun close() {}
+        }
+        val trace = MtkUsbDiagnostics()
+        trace.beginStage("download:super")
+        trace.block = 41943040
+        trace.sendingImage = true
+        val wire = MtkStreamWire(io).apply { diagnostics = trace }
+        val failure = assertThrows(MtkProtocolException::class.java) { wire.writeAll(ByteArray(16384)) }
+        assertTrue(failure.message!!.contains("Bulk OUT"))
+        assertEquals(2, calls)
+        assertEquals(512L, trace.payload)
+        assertTrue(trace.failure().contains("OUT 15872→-1"))
+        assertTrue(trace.failure().contains("41943040"))
+        assertTrue(trace.sample("super", 0, true)!!.contains("частичных OUT=1"))
+    }
+
     @Test fun zero_length_usb_packet_after_aligned_gpt_payload_does_not_end_the_protocol_stream() {
         val payload = ByteArray(32768) { (it % 251).toByte() }
         val encoded = MtkFakeIo()

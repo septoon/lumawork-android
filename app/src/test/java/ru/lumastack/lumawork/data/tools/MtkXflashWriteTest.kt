@@ -8,9 +8,9 @@ import org.junit.rules.TemporaryFolder
 
 class MtkXflashWriteTest {
     @get:Rule val temp=TemporaryFolder()
-    private fun writer(input: ByteArray,begin: Boolean=false,sleep: (Long)->Unit={},userSize: Long=31289507840L): Pair<MtkXflashWriter,MtkFakeIo> {
+    private fun writer(input: ByteArray,begin: Boolean=false,sleep: (Long)->Unit={},userSize: Long=31289507840L, trace: MtkUsbDiagnostics? = null): Pair<MtkXflashWriter,MtkFakeIo> {
         val io=MtkFakeIo((if(begin) mtkStatus()+mtkStatus()+mtkStatus() else byteArrayOf())+input,511)
-        val writer=MtkXflashWriter(MtkXflashCodec(MtkStreamWire(io)),4,8,userSize,{},sleep)
+        val writer=MtkXflashWriter(MtkXflashCodec(MtkStreamWire(io).apply { diagnostics = trace }),4,8,userSize,{},sleep)
         if(begin) { writer.beginUpgrade();io.output.reset() }
         return writer to io
     }
@@ -123,8 +123,13 @@ class MtkXflashWriteTest {
         assertEquals(0x10001,word(frames[0])); assertEquals("logo",String(frames[1]))
         assertArrayEquals(mtkLongs(9),frames[2])
         assertEquals(264,word(frames[4])); assertArrayEquals(bytes.copyOfRange(0,4),frames[5])
-        val (missing,_)=writer((1..5).fold(byteArrayOf()) { a,_->a+mtkStatus() },begin=true)
+        val trace = MtkUsbDiagnostics()
+        val (missing,_)=writer((1..5).fold(byteArrayOf()) { a,_->a+mtkStatus() },begin=true,trace=trace)
         assertThrows(Exception::class.java) { missing.download(image) {} }
+        assertEquals("Итоговый ACK раздела", trace.stage)
+        assertEquals(8L, trace.block)
+        assertEquals(1L, trace.payload)
+        assertTrue(trace.failure().contains("IN 16384→-1"))
         val (changed,empty)=writer(byteArrayOf(),begin=true)
         assertThrows(IllegalArgumentException::class.java) { changed.download(image.copy(sha256="wrong")) {} }
         assertEquals(0,empty.output.size())

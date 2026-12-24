@@ -6,6 +6,7 @@ import android.content.pm.ServiceInfo
 import android.hardware.usb.UsbManager
 import android.os.*
 import androidx.core.content.ContextCompat
+import androidx.core.content.IntentCompat
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.*
@@ -26,6 +27,8 @@ internal object MtkFirmwareRuntime {
 class MtkFirmwareService : Service() {
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
     private val link=AtomicReference<MtkWire?>()
+    private val trace = MtkUsbDiagnostics()
+    private val usbEvents = ArrayDeque<FirmwareLogEntry>()
     private val epoch=AtomicLong()
     private var job: Job?=null
     private val stopped=CompletableDeferred<Unit>()
@@ -38,6 +41,13 @@ class MtkFirmwareService : Service() {
     private val notifications get()=getSystemService(NotificationManager::class.java)
     private val receiver=object : BroadcastReceiver() {
         override fun onReceive(context: Context,intent: Intent) {
+            val device = IntentCompat.getParcelableExtra(intent, UsbManager.EXTRA_DEVICE, android.hardware.usb.UsbDevice::class.java)
+            val event = if (intent.action == UsbManager.ACTION_USB_DEVICE_DETACHED) "DETACH" else "ATTACH"
+            val id = device?.let { "%04X:%04X id=%d".format(it.vendorId, it.productId, it.deviceId) }
+            synchronized(usbEvents) {
+                if (usbEvents.size == 12) usbEvents.removeFirst()
+                usbEvents.addLast(FirmwareLogEntry(System.currentTimeMillis(), "USB $event $id, t=${SystemClock.elapsedRealtime()} мс"))
+            }
             epoch.incrementAndGet()
             if(intent.action==UsbManager.ACTION_USB_DEVICE_DETACHED) runCatching { link.getAndSet(null)?.close() }
         }
@@ -95,15 +105,22 @@ class MtkFirmwareService : Service() {
                     val expected=MtkUsbCandidate(device.deviceName,device.deviceId,openedEpoch,true)
                     val selection=MtkUsbSelection()
                     val current={ manager.deviceList[request.device]?.let { MtkUsbCandidate(it.deviceName,it.deviceId,epoch.get(),manager.hasPermission(it)) } }
-                    val wire=MtkUsbConnection.open(manager,device,{selection.canOpen(expected,current())},checkpoint)
+                    val mode = if (request.recovery) "восстановление" else "обычный"
+                    snapshot = snapshot.logFirmware(System.currentTimeMillis(),
+                        "${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE}, ${ru.lumastack.lumawork.BuildConfig.VERSION_NAME}, $mode, SHA-256 комплекта ${request.pkg.sha256}. " +
+                            "USB 0E8D:2000 id=${device.deviceId}, t=${SystemClock.elapsedRealtime()} мс, Bulk IN 81/OUT 01, пакет 512 Б, вызов до 16384 Б, лимит OUT $MTK_USB_TIMEOUT_MS мс")
+                    val wire=MtkUsbConnection.open(manager,device,{selection.canOpen(expected,current())},checkpoint,trace)
                     link.set(wire)
                     wire.use {
                         checkpoint()
                         publish(snapshot.copy(phase=MtkInstallPhase.Handshake,detail="Чтение идентификаторов Preloader…"))
+                        trace.stage = "Preloader"
                         val preloader=MtkPreloaderSession(it)
                         val info=preloader.inspect()
                         publish(snapshot.copy(phase=MtkInstallPhase.LoadingAgent,info=info,agentStarted=true,detail="Проверка и запуск исходного агента в RAM…"))
+                        trace.stage = "Загрузка DA"
                         val agent=preloader.loadUpgradeAgent(request.pkg)
+                        trace.stage = "Проверка DA и GPT"
                         val inspected = agent.inspectTarget(info)
                         val target = if (request.recovery) {
                             publish(snapshot.copy(detail = "Сверка eMMC и GPT с сохранённой прошивкой…"))
@@ -113,11 +130,21 @@ class MtkFirmwareService : Service() {
                         val verified = if (request.recovery) "Терминал и комплект совпали с прерванной прошивкой."
                             else "BOM и разметка P8KC подтверждены."
                         publish(snapshot.copy(target=target,detail="$verified eMMC USER ${target.emmc.userSize} байт. Подготовка Firmware Upgrade…"))
+                        snapshot = snapshot.logFirmware(System.currentTimeMillis(),
+                            "DA OUT/IN=${target.writePacketLength}/${target.readPacketLength} Б")
                         MtkFirmwareWorkflow(agent.upgradeAgent(target,checkpoint),checkpoint=checkpoint,event={ event ->
                             val next=snapshot.afterWriteEvent(event)
                             val force=next.phase!=snapshot.phase || next.pendingAction!=snapshot.pendingAction || next.lastAcknowledgedAction!=snapshot.lastAcknowledgedAction ||
                                 event.bytes==0L || event.bytes==event.totalBytes
-                            publish(next,force)
+                            val changed = next.pendingAction != snapshot.pendingAction || next.phase != snapshot.phase ||
+                                next.fileName != snapshot.fileName
+                            val label = snapshot.pendingAction ?: listOfNotNull(snapshot.phase.name, snapshot.fileName).joinToString(" ")
+                            val progress = if (changed) snapshot.bytes else next.bytes
+                            val summary = trace.sample(label, progress, changed)
+                            if (changed) {
+                                trace.beginStage(next.pendingAction ?: next.phase.name)
+                            }
+                            publish(if (summary == null) next else next.logFirmware(System.currentTimeMillis(), summary), force)
                         }).execute(request.pkg,target)
                     }
                 }
@@ -171,6 +198,19 @@ class MtkFirmwareService : Service() {
             " Требуется восстановление терминала."
             else " Команды изменения eMMC не отправлялись. Отсоедините USB и перезапустите терминал."
         val time = System.currentTimeMillis()
+        val presence = runCatching {
+            val devices = manager.deviceList.values
+            val original = devices.firstOrNull { it.deviceId == MtkFirmwareRuntime.request?.deviceId && isMtkPreloader(it.vendorId, it.productId) }
+            val ids = devices.joinToString { "%04X:%04X id=%d".format(it.vendorId, it.productId, it.deviceId) }
+            "После сбоя USB=[$ids], исходный P8 виден=${original != null}, разрешение=${original?.let(manager::hasPermission)}"
+        }.getOrDefault("Не удалось опросить USB после сбоя")
+        synchronized(usbEvents) {
+            for (entry in usbEvents) snapshot = snapshot.logFirmware(entry.time, entry.detail)
+        }
+        val action = snapshot.pendingAction ?: snapshot.phase.name
+        snapshot = snapshot.logFirmware(time, presence)
+            .logFirmware(time, trace.sample(action, snapshot.bytes, true).orEmpty())
+            .logFirmware(time, trace.failure())
         if (snapshot.fileName != null && snapshot.totalBytes > 0L) {
             snapshot = snapshot.logFirmware(time, "${snapshot.fileName}: ${snapshot.bytes} / ${snapshot.totalBytes} байт перед остановкой.")
         }

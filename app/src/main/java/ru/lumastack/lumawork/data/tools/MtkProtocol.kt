@@ -18,6 +18,7 @@ internal interface MtkBulkIo : AutoCloseable {
 }
 /** USB packet boundaries never define Preloader or XFlash message boundaries. */
 internal class MtkStreamWire(private val io: MtkBulkIo, private val checkpoint: () -> Unit = {}) : MtkWire {
+    var diagnostics: MtkUsbDiagnostics? = null
     private val input = ByteArray(16384)
     private var inputOffset = 0
     private var inputSize = 0
@@ -31,7 +32,13 @@ internal class MtkStreamWire(private val io: MtkBulkIo, private val checkpoint: 
             checkpoint()
             if (inputOffset == inputSize) {
                 val started = System.nanoTime()
-                val n = io.read(input, 0, input.size, timeoutMs)
+                val n = try {
+                    io.read(input, 0, input.size, timeoutMs)
+                } catch (failure: Exception) {
+                    diagnostics?.record(true, input.size, Int.MIN_VALUE, timeoutMs, System.nanoTime() - started)
+                    throw failure
+                }
+                diagnostics?.record(true, input.size, n, timeoutMs, System.nanoTime() - started)
                 if (n < 0) {
                     val elapsedMs = (System.nanoTime() - started) / 1_000_000
                     checkpoint()
@@ -60,8 +67,15 @@ internal class MtkStreamWire(private val io: MtkBulkIo, private val checkpoint: 
         while (sent < count) {
             checkpoint()
             val chunk = minOf(16384, count - sent)
-            val n = io.write(bytes, offset + sent, chunk)
-            if (n <= 0 || n > chunk) throw MtkProtocolException("MTK: USB-передача прервана. Команда автоматически не повторяется.")
+            val started = System.nanoTime()
+            val n = try {
+                io.write(bytes, offset + sent, chunk)
+            } catch (failure: Exception) {
+                diagnostics?.record(false, chunk, Int.MIN_VALUE, MTK_USB_TIMEOUT_MS, System.nanoTime() - started)
+                throw failure
+            }
+            diagnostics?.record(false, chunk, n, MTK_USB_TIMEOUT_MS, System.nanoTime() - started)
+            if (n <= 0 || n > chunk) throw MtkProtocolException("MTK: USB-передача прервана (Bulk OUT, результат $n, запрос $chunk Б, ${(System.nanoTime() - started) / 1_000_000} мс, лимит $MTK_USB_TIMEOUT_MS мс). Команда автоматически не повторяется.")
             sent += n
         }
     }
@@ -71,6 +85,7 @@ internal const val MTK_MAX_FRAME = 2 * 1024 * 1024
 private const val MTK_MAGIC = 0xFEEEEEEF.toInt()
 data class MtkFrame(val type: Int, val payload: ByteArray)
 class MtkXflashCodec(private val wire: MtkWire) {
+    internal val diagnostics get() = (wire as? MtkStreamWire)?.diagnostics
     private var failed = false
     fun readFrame(timeoutMs: Int = MTK_USB_TIMEOUT_MS): MtkFrame = guarded {
         val header = ByteBuffer.wrap(wire.readExact(12, timeoutMs)).order(ByteOrder.LITTLE_ENDIAN)
@@ -103,9 +118,12 @@ class MtkXflashCodec(private val wire: MtkWire) {
         }
         size
     }
-    fun writePayload(input: InputStream, size: Long) = guarded {
+    fun writePayload(input: InputStream, size: Long) = writePayload(input, size, imageBlock = false)
+
+    internal fun writePayload(input: InputStream, size: Long, imageBlock: Boolean) = guarded {
         require(size in 0..0xffffffffL)
         wire.writeAll(ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN).putInt(MTK_MAGIC).putInt(1).putInt(size.toInt()).array())
+        if (imageBlock) diagnostics?.sendingImage = true
         val buffer = ByteArray(65536)
         var remaining = size
         while (remaining > 0) {
@@ -113,6 +131,7 @@ class MtkXflashCodec(private val wire: MtkWire) {
             if (n <= 0) throw EOFException("MTK: исходный файл закончился до объявленной длины.")
             wire.writeAll(buffer, 0, n); remaining -= n
         }
+        if (imageBlock) diagnostics?.sendingImage = false
     }
     fun expectSuccess(timeoutMs: Int = MTK_USB_TIMEOUT_MS) = guarded {
         val frame = readFrame(timeoutMs)

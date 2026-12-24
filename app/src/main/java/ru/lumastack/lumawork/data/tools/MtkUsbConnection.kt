@@ -60,7 +60,7 @@ internal fun configureMtkPreloaderCdc(transfer: (Int, Int, Int, ByteArray?) -> I
 }
 
 internal object MtkUsbConnection {
-    fun open(manager: UsbManager, device: UsbDevice, stillCurrent: () -> Boolean, checkpoint: () -> Unit): MtkWire {
+    fun open(manager: UsbManager, device: UsbDevice, stillCurrent: () -> Boolean, checkpoint: () -> Unit, diagnostics: MtkUsbDiagnostics? = null): MtkWire {
         require(isMtkPreloader(device.vendorId, device.productId)) { "Нужен MediaTek Preloader 0E8D:2000." }
         require(stillCurrent() && manager.hasPermission(device)) { "Устройство отключено или USB-разрешение устарело. Переподключите терминал." }
         val interfaces = (0 until device.interfaceCount).map(device::getInterface)
@@ -88,7 +88,7 @@ internal object MtkUsbConnection {
                 // Preloader exchange, especially between JUMP_DA's address echo and status.
                 check(!closed.get()) { "MTK USB отключён." }
                 val result = connection.bulkTransfer(input, bytes, offset, count, timeoutMs)
-                if (result < 0) checkAttached("Bulk IN")
+                if (result < 0) checkAttached("Bulk IN, результат $result")
                 return result
             }
             override fun write(bytes: ByteArray, offset: Int, count: Int): Int {
@@ -119,7 +119,7 @@ internal object MtkUsbConnection {
                 if (result != size) checkAttached("CDC 0x%02X".format(request))
                 result
             }
-            return MtkStreamWire(io, checkpoint)
+            return MtkStreamWire(io, checkpoint).also { it.diagnostics = diagnostics }
         } catch (failure: Throwable) { io.close(); throw failure }
     }
 }
