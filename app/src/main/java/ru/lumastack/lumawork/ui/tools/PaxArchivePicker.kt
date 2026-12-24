@@ -26,20 +26,20 @@ internal fun FirmwareArchivePicker(state: ToolsUiState, onClose: () -> Unit, onN
     val v10 = state.v10ArchivePicker
     val root = if (v10) V10_FTP else kind?.ftpPathFor(state.paxModel) ?: return
     val title = if (v10) "UniTodi V10 · FTP" else "${state.paxModel.title} · ${kind?.title}"
-    fun matches(name: String) = if (v10) name.equals(V10_ZIP, true) else name.isPaxArchiveName()
+    fun matches(name: String) = if (v10) name.endsWith(".zip", true) else name.isPaxArchiveName()
     var query by rememberSaveable(state.paxModel, kind, state.ftpPath) { mutableStateOf("") }
-    val items = state.ftpItems.filter { (if (it.isDirectory) !v10 else matches(it.name)) && it.name.contains(query.trim(), true) }
+    val items = state.ftpItems.filter { (it.isDirectory || matches(it.name)) && it.name.contains(query.trim(), true) }
         .sortedWith(compareByDescending<FtpItem> { it.isDirectory }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name })
     val saved = state.files.filter { !it.downloading && it.remotePath?.startsWith(root + "/") == true && matches(it.name) && it.name.contains(query.trim(), true) }
     AppModalSheet(onDismiss = onClose) {
         Column(Modifier.fillMaxWidth().then(if (v10) Modifier else Modifier.fillMaxHeight(.94f)).padding(horizontal = 16.dp).padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             AppModalHeader(title, onClose)
-            Text(if (v10) "$V10_ZIP · после загрузки приложение распакует и проверит три файла." else "Выберите архив. Приложение скачает его и подготовит файлы для этой модели.", style = MaterialTheme.typography.bodySmall)
+            Text(if (v10) "Выберите ZIP. Приложение проверит три файла и сохранит комплект для повторной установки." else "Выберите архив. Приложение скачает его и подготовит файлы для этой модели.", style = MaterialTheme.typography.bodySmall)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (state.ftpPath != root) IconButton(onClick = { onNavigate(state.ftpPath.substringBeforeLast('/')) }) {
                     Icon(Icons.Outlined.ArrowBack, "На уровень выше")
                 }
-                Text(if (v10) root else state.ftpPath.removePrefix(root).ifBlank { if (kind == PaxArchiveKind.Prolin) "POSLoader" else "Прошивки" },
+                Text(if (v10) state.ftpPath else state.ftpPath.removePrefix(root).ifBlank { if (kind == PaxArchiveKind.Prolin) "POSLoader" else "Прошивки" },
                     modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, maxLines = 3)
                 IconButton(onClick = { onNavigate(state.ftpPath) }, enabled = !state.ftpLoading) { Icon(Icons.Outlined.Refresh, "Обновить каталог") }
             }
@@ -65,7 +65,7 @@ internal fun FirmwareArchivePicker(state: ToolsUiState, onClose: () -> Unit, onN
                 if (items.isEmpty() && saved.isEmpty() && !state.ftpLoading && state.ftpError == null)
                     item { Text("Архивы не найдены.", style = MaterialTheme.typography.bodyMedium) }
             }
-            if (!v10) AppTextField(query, { query = it }, "Поиск архива или папки", search = true, singleLine = true)
+            AppTextField(query, { query = it }, "Поиск архива или папки", search = true, singleLine = true)
         }
     }
 }

@@ -183,7 +183,7 @@ class ToolsViewModel(context: Context, private val ftp: FtpRepository, private v
     fun importMtkFirmware(uri: Uri) = mtk.preparePackage { requireNotNull(context.contentResolver.openInputStream(uri)) { "Не удалось открыть ZIP." } }
     fun prepareMtkFromFtp(id: String) = mtk.preparePackage { requireNotNull(transfers.savedFile(owner, id)) { "Файл FTP недоступен." }.inputStream() }
     fun openV10ArchivePicker() {
-        if (state.value.globalInstallBusy || v10.state.value.loading || v10.state.value.ready) return
+        if (state.value.globalInstallBusy || !v10.state.value.canChange) return
         mutable.update { it.copy(v10ArchivePicker = true, archivePicker = null, mtkArchivePicker = false, ftpItems = emptyList(), ftpError = null) }
         navigateArchiveFtp(V10_FTP)
     }

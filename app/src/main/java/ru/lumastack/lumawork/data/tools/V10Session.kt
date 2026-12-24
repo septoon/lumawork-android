@@ -6,7 +6,8 @@ import kotlinx.coroutines.delay
 
 internal interface V10Wire {
     fun write(bytes: ByteArray)
-    fun read(timeout: Int): ByteArray
+    /** An empty completion is a USB ZLP. A timeout returns null. */
+    fun read(timeout: Int): ByteArray?
 }
 
 private fun Byte.unsigned() = toInt() and 255
@@ -18,20 +19,38 @@ private fun ByteArray.checksum(): Byte {
 
 internal class V10Session(
     private val wire: V10Wire,
-    private val report: suspend (String, Int?) -> Unit,
+    private val onProgress: suspend (String, Int?, String) -> Unit,
     private val pause: suspend (Long) -> Unit = { delay(it) },
     private val now: () -> LocalDateTime = LocalDateTime::now,
+    private val trace: (String) -> Unit = {},
 ) {
     private var buffer = byteArrayOf()
     private var cursor = 0
     private var sequence = 0
+    private var confirmed = 0
+    private var commandName = "Проверка связи"
+
+
+    private suspend fun report(message: String, percent: Int?, detail: String = message) {
+        onProgress(message, percent, detail)
+    }
 
     private fun receive(timeout: Int = 5000): Int {
-        if (cursor == buffer.size) {
-            buffer = wire.read(timeout)
-            cursor = 0
+        if (cursor < buffer.size) return buffer[cursor++].unsigned()
+        // VM20 sends a zero-length packet after replies, including the initial 0x52.
+        // Drain it without retransmitting the command or extending the deadline.
+        val deadline = System.nanoTime() + timeout * 1_000_000L
+        var remaining = timeout
+        while (remaining > 0) {
+            val packet = wire.read(remaining) ?: return -1
+            if (packet.isNotEmpty()) {
+                buffer = packet
+                cursor = 1
+                return packet[0].unsigned()
+            }
+            remaining = ((deadline - System.nanoTime() + 999_999L) / 1_000_000L).toInt()
         }
-        return if (buffer.isEmpty()) -1 else buffer[cursor++].unsigned()
+        return -1
     }
 
     private fun expect(value: Int, timeout: Int = 5000) {
@@ -42,27 +61,48 @@ internal class V10Session(
 
     private fun control(code: Int) = wire.write(byteArrayOf(code.toByte()))
 
+    private fun query(code: Int, expected: Int, label: String, timeout: Int = 5000): Int {
+        commandName = "0x%02X · $label".format(code)
+        trace("VM20 · $label · OUT 0x%02X · ожидается 0x%02X · лимит $timeout мс".format(code, expected))
+        control(code)
+        val started = System.nanoTime()
+        val reply = receive(timeout)
+        val elapsedMs = (System.nanoTime() - started) / 1_000_000
+        val detail = if (reply < 0) "нет ответа" else "IN 0x%02X".format(reply)
+        trace("VM20 · $label · $detail за $elapsedMs мс")
+        return reply
+    }
+
     suspend fun install(stage: V10Stage, blocks: List<ByteArray>) {
-        report("VM20 · запрос режима загрузчика", null)
+        try {
+            transfer(stage, blocks)
+        } finally {
+            trace("VM20 · последняя команда: $commandName · подтверждено блоков $confirmed/${blocks.size}")
+        }
+    }
+
+    private suspend fun transfer(stage: V10Stage, blocks: List<ByteArray>) {
+        val required = if (stage == V10Stage.Vos) 0x10 else 0x11
+        report("Проверка связи с пинпадом…", null, "VM20 · требуемый режим 0x%02X · блоков ${blocks.size}".format(required))
+        commandName = "0x4F"
+        trace("VM20 · OUT 0x4F · пауза 410 мс")
         control(0x4f)
         pause(410)
-        control(0x51)
-        val first = receive(430)
-        if (first == -1) {
-            control(0x51)
-            expect(0x52)
-        } else check(first == 0x52) { "Неожиданный ответ VM20: %02X.".format(first) }
+        var first = query(0x51, 0x52, "Проверка связи 1/2", 430)
+        if (first < 0) first = query(0x51, 0x52, "Проверка связи 2/2")
+        check(first >= 0) { "Пинпад не ответил на оба запроса связи (0x51 → 0x52)." }
+        check(first == 0x52) { "Неожиданный ответ VM20: %02X.".format(first) }
         pause(10)
-        control(0x54)
-        val mode = receive()
+        val mode = query(0x54, required, "Режим загрузчика")
         check(mode >= 0) { "Нет ответа на запрос режима VM20." }
-        val required = if (stage == V10Stage.Vos) 0x10 else 0x11
-        report("Режим %02X · требуется %02X".format(mode, required), null)
-        check(mode == required) { "Режим пинпада не соответствует этапу «${stage.title}». Проверьте экран V10." }
+        report("Проверка режима загрузки…", null, "Режим %02X · требуется %02X".format(mode, required))
+        check(mode == required) { "Режим пинпада не соответствует этапу «${if (stage == V10Stage.App) "Приложение" else stage.title}». Проверьте экран V10." }
         pause(120)
-        control(0x51)
-        expect(0x52)
+        val ready = query(0x51, 0x52, "Готовность к передаче")
+        check(ready == 0x52) { "Пинпад не подтвердил готовность к передаче файла." }
         pause(120)
+        commandName = "0x50"
+        trace("VM20 · OUT 0x50 · переход к передаче файла")
         control(0x50)
         pause(6)
         if (stage == V10Stage.Vos) writeVos(blocks) else writeImage(stage, blocks)
@@ -96,6 +136,7 @@ internal class V10Session(
     }
 
     private suspend fun command(code: Int, payload: ByteArray = byteArrayOf()) {
+        commandName = "0x%02X · пакет $sequence".format(code)
         val header = byteArrayOf(sequence++.toByte(), 0x80.toByte(), code.toByte())
         send(byteArrayOf(2) + header + shortBytes(payload.size), payload)
         if (code == 0x8f) return // Reboot has no reply.
@@ -106,7 +147,8 @@ internal class V10Session(
             check(code in 0xa6..0xa7 && reply.size == 2 && reply[0] == 1 && reply[1] in 0..100) {
                 "Команда %02X, ответ $reply.".format(code)
             }
-            report("Подготовка памяти · ${reply[1]}%", null)
+            val operation = if (code == 0xa6) "Стирание VOS" else "Стирание APP"
+            report(operation, reply[1], "$operation · ${reply[1]}%")
         }
         error("Нет подтверждения подготовки памяти.")
     }
@@ -117,14 +159,19 @@ internal class V10Session(
         val clock = listOf(time.year % 100, time.monthValue, time.dayOfMonth, time.hour,
             time.minute, time.second, time.dayOfWeek.value % 7).map { ((it / 10) * 16 + it % 10).toByte() }
         command(0xa5, clock.toByteArray())
-        report("Подготовка памяти · ${stage.size} байт", 0)
-        command(if (stage == V10Stage.Boot) 0xa6 else 0xa7, intBytes(stage.size))
+        val size = blocks.sumOf { it.size }
+        report("Подготовка памяти", 0, "Подготовка памяти · ${size} байт")
+        command(if (stage == V10Stage.Boot) 0xa6 else 0xa7, intBytes(size))
+        val target = if (stage == V10Stage.Boot) "VOS · загрузчик" else "APP"
         blocks.forEachIndexed { index, block ->
-            report("AB · блок ${index + 1}/${blocks.size} · ${block.size} байт", index * 100 / blocks.size)
+            report("Загрузка $target", index * 8192 * 100 / size,
+                "AB · блок ${index + 1}/${blocks.size} · ${block.size} байт")
             command(0xab, block)
+            confirmed++
         }
-        report("AD · проверка записи пинпадом", 99)
+        report("Проверка записи", null, "AD · проверка записи пинпадом")
         command(0xad)
+        report("Запись подтверждена", 100)
         pause(1200)
         sequence++
         command(0x8f)
@@ -134,15 +181,18 @@ internal class V10Session(
     private suspend fun writeVos(blocks: List<ByteArray>) {
         blocks.forEachIndexed { index, block ->
             val size = minOf(8192, V10Stage.Vos.size - index * 8192)
-            report("E3 · блок ${index + 1}/${blocks.size} · $size → ${block.size} байт", index * 100 / blocks.size)
+            report("Загрузка VOS", index * 8192 * 100 / V10Stage.Vos.size,
+                "E3 · блок ${index + 1}/${blocks.size} · $size → ${block.size} байт")
             vosCommand(0xe3, shortBytes(index) + intBytes(size) + block)
+            confirmed++
         }
-        report("E6 · установка VOS", 99)
+        report("Загрузка VOS", 100, "E6 · установка VOS")
         vosCommand(0xe6, intBytes(V10Stage.Vos.size))
         pause(600)
     }
 
     private suspend fun vosCommand(code: Int, payload: ByteArray) {
+        commandName = "0x%02X".format(code)
         val header = byteArrayOf(code.toByte())
         send(byteArrayOf(2) + header + shortBytes(payload.size), payload)
         expect(6)
@@ -156,7 +206,13 @@ internal class V10Session(
                 "Команда %02X, ответ $reply.".format(code)
             }
             control(6)
-            if (reply[1] % 10 == 0) report("VOS · операция ${reply[0]} · ${reply[1]}%", null)
+            // VM20 reports separate 0..100 counters before and after the file transfer.
+            val operation = when (reply[0]) {
+                1 -> "Подготовка памяти VOS"
+                2 -> "Стирание VOS"
+                else -> "Запись во внутреннюю Flash"
+            }
+            report(operation, reply[1], "%02X · %s · %d%%".format(code, operation, reply[1]))
             if (code == 0xe6 && reply == listOf(3, 100)) return
         }
         error("VOS не подтвердила завершение операции.")

@@ -185,6 +185,28 @@ fun ToolsRoute(owner: String, token: String, repository: FtpRepository,
             },
         )
     }
+    v10.progress?.takeIf { it.awaitingConfirmation }?.let { result ->
+        val reconnect = result.stage == V10Stage.Boot
+        val duration = if (v10.durations.size == V10Stage.entries.size) {
+            " Время записи файлов — ${v10.durations.values.sum() / 1000} с."
+        } else ""
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text(if (reconnect) "Переподключите пинпад" else "Прошивка завершена") },
+            text = {
+                Text(if (reconnect) {
+                    "Этап 1 из 3 завершён. Загрузчик записан.\n\n" +
+                        "1. На экране «UPDATE BOOT SUCC! PLS UPDATE NEW VOS!» дважды нажмите зелёную клавишу.\n\n" +
+                        "2. Отсоедините USB-кабель пинпада и подключите его заново.\n\n" +
+                        "3. Дождитесь надписи «SELF TEST ERROR! PLEASE DOWNLOAD VOS!!» и нажмите «Готово».\n\n" +
+                        "После этого разрешите доступ к USB и запустите запись файла 2 из 3 — ОС VOS."
+                } else {
+                    "UniTodi V10 подтвердил запись всех трёх файлов.$duration\n\nДождитесь запуска приложения${result.app?.let { " ${it.version}" }.orEmpty()}. Затем подключите V10 к выключенному MoreFun и включите терминал."
+                })
+            },
+            confirmButton = { TextButton(onClick = { V10FirmwareService.acknowledge(result) }) { Text("Готово") } },
+        )
+    }
     if (state.installation.awaitingCompletionAcknowledgement) {
         val completed = state.installation
         AlertDialog(

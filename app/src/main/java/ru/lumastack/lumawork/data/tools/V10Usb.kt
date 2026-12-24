@@ -12,6 +12,7 @@ internal fun UsbEquipment.isV10Candidate() = vendorId == 0x0103 && productId == 
 internal class V10Usb private constructor(
     private val connection: UsbDeviceConnection,
     data: UsbInterface,
+    private val trace: (String) -> Unit,
 ) : V10Wire, Closeable {
     private val endpoints = (0 until data.endpointCount).map(data::getEndpoint)
         .filter { it.type == UsbConstants.USB_ENDPOINT_XFER_BULK }
@@ -20,6 +21,10 @@ internal class V10Usb private constructor(
     var sent = 0
         private set
     var received = 0
+        private set
+    var zeroPackets = 0
+        private set
+    var readFailures = 0
         private set
 
     override fun write(bytes: ByteArray) {
@@ -32,30 +37,45 @@ internal class V10Usb private constructor(
         }
     }
 
-    override fun read(timeout: Int): ByteArray {
+    override fun read(timeout: Int): ByteArray? {
         val bytes = ByteArray(1024)
         val count = connection.bulkTransfer(input, bytes, bytes.size, timeout)
-        if (count <= 0) return byteArrayOf()
+        if (count < 0) {
+            readFailures++
+            trace("USB IN 0x81 · bulkTransfer вернул $count · лимит $timeout мс · получено ранее $received байт · ZLP $zeroPackets")
+            return null
+        }
+        if (count == 0) zeroPackets++
         received += count
         return bytes.copyOf(count)
     }
 
     private fun configure(baud: Int) {
         val line = byteArrayOf(baud.toByte(), (baud shr 8).toByte(), (baud shr 16).toByte(), 0, 0, 0, 8)
-        fun coding() = connection.controlTransfer(0x21, 0x20, 0, 0, line, line.size, 1000)
+        fun coding(): Int {
+            val count = connection.controlTransfer(0x21, 0x20, 0, 0, line, line.size, 1000)
+            trace("CDC · $baud 8N1 · SET_LINE_CODING · $count/${line.size} байт")
+            return count
+        }
         check(coding() == line.size && lines(3) && coding() == line.size) { "CDC: ошибка настройки $baud 8N1." }
     }
 
-    private fun lines(value: Int) = connection.controlTransfer(0x21, 0x22, value, 0, null, 0, 1000) == 0
+    private fun lines(value: Int): Boolean {
+        val result = connection.controlTransfer(0x21, 0x22, value, 0, null, 0, 1000)
+        trace("CDC · SET_CONTROL_LINE_STATE $value · результат $result")
+        return result == 0
+    }
 
     override fun close() {
         try { lines(2) } finally { connection.close() }
     }
 
     companion object {
-        suspend fun open(manager: UsbManager, key: String): V10Usb {
+        suspend fun open(manager: UsbManager, key: String, trace: (String) -> Unit): V10Usb {
             val device = manager.deviceList.values.singleOrNull { it.vendorId == 0x0103 && it.productId == 0x6061 }
-            require(device != null && device.deviceName == key && manager.hasPermission(device)) {
+            val permitted = device != null && manager.hasPermission(device)
+            trace("USB · один V10: ${device != null} · выбранное подключение: ${device?.deviceName == key} · разрешение: $permitted")
+            require(device != null && device.deviceName == key && permitted) {
                 "Подключите один V10 и разрешите доступ USB."
             }
             val interfaces = (0 until device.interfaceCount).map(device::getInterface).filter { it.alternateSetting == 0 }
@@ -67,7 +87,8 @@ internal class V10Usb private constructor(
                 check(connection.claimInterface(control, true) && connection.claimInterface(data, true)) {
                     "Интерфейс USB занят. Закройте другие USB-приложения."
                 }
-                return V10Usb(connection, data).apply {
+                return V10Usb(connection, data, trace).apply {
+                    trace("CDC · интерфейсы 0/1 открыты · размеры пакетов OUT ${output.maxPacketSize}, IN ${input.maxPacketSize}")
                     configure(38400)
                     check(lines(2)) { "Ошибка переключения CDC V10." }
                     delay(70)

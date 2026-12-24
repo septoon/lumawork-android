@@ -280,14 +280,30 @@ private fun PaxArchiveSelector(state: ToolsUiState, kind: PaxArchiveKind, enable
     onImport: (PaxArchiveKind) -> Unit, onFtp: (PaxArchiveKind) -> Unit, onArchive: (String) -> Unit,
 ) {
     val versions = state.library.archives.filter { it.model == state.paxModel && it.kind == kind }.asReversed()
-    val selected = versions.firstOrNull { it.id == state.library.selected(state.paxModel, kind) }
-    var expanded by remember(state.paxModel, kind) { mutableStateOf(false) }
+    key(state.paxModel, kind) {
+        FirmwareVersionSelector(
+            if (state.paxModel == PaxModel.S210) "Комплект OS / APP" else kind.title,
+            versions.map { FirmwareChoice(it.id, it.name, it.version) }, state.library.selected(state.paxModel, kind),
+            enabled, { onImport(kind) }, { onFtp(kind) }, onArchive,
+        )
+    }
+}
+
+internal data class FirmwareChoice(val id: String, val name: String, val version: String?)
+
+@Composable
+internal fun FirmwareVersionSelector(
+    label: String, versions: List<FirmwareChoice>, selectedId: String?, enabled: Boolean,
+    onImport: () -> Unit, onFtp: () -> Unit, onArchive: (String) -> Unit,
+) {
+    val selected = versions.firstOrNull { it.id == selectedId }
+    var expanded by remember(enabled) { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(if (state.paxModel == PaxModel.S210) "Комплект OS / APP" else kind.title, style = MaterialTheme.typography.titleSmall)
+        Text(label, style = MaterialTheme.typography.titleSmall)
         Box {
             OutlinedButton(onClick = { expanded = true }, enabled = enabled && versions.isNotEmpty(), modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.weight(1f)) {
-                    Text(selected?.version ?: selected?.name ?: "Нет сохранённых версий", maxLines = 2)
+                    Text(selected?.version ?: selected?.name ?: if (versions.isEmpty()) "Нет сохранённых версий" else "Выбрать сохранённую версию", maxLines = 2)
                     if (selected?.version != null) Text(selected.name, style = MaterialTheme.typography.labelSmall, maxLines = 2)
                 }
                 Icon(Icons.Outlined.ArrowDropDown, contentDescription = "Выбрать сохранённую версию")
@@ -301,9 +317,9 @@ private fun PaxArchiveSelector(state: ToolsUiState, kind: PaxArchiveKind, enable
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            ToolsActionButton("Выбрать на FTP", { onFtp(kind) }, Modifier.weight(1f), enabled = enabled,
+            ToolsActionButton("Выбрать на FTP", onFtp, Modifier.weight(1f), enabled = enabled,
                 icon = ToolsIcons.folder, accent = ToolsColors.current.mint)
-            TextButton(onClick = { onImport(kind) }, enabled = enabled) { Text("Из файла") }
+            TextButton(onClick = onImport, enabled = enabled) { Text("Из файла") }
         }
     }
 }

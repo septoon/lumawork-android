@@ -23,8 +23,18 @@ enum class PaxModel(val title: String, val archiveFolder: String) {
 }
 
 internal val PaxModel.xcbUsbMenuPath: String get() =
-    if (this == PaxModel.D230) "main menu → System Config → XCB Service → USB"
+    if (this == PaxModel.D230 || this == PaxModel.Q25) "main menu → System Config → XCB Service → USB"
     else "main menu → General → XCB service → USB"
+
+internal val PaxModel.xcbUsbConnectionInstructions: String get() = when (this) {
+    PaxModel.D230, PaxModel.Q25 -> """
+        1. Выберите пункт System Config (пароль — 123456).
+        2. Перейдите на следующую страницу меню стрелками вверх/вниз.
+        3. Выберите пункт XCB Service.
+        4. Выберите пункт USB.
+    """.trimIndent()
+    else -> "На терминале: ${xcbUsbMenuPath}. Оставайтесь в main menu."
+}
 
 data class PaxFirmwarePackage(
     val directory: File,
