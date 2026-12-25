@@ -77,7 +77,7 @@ import ru.lumastack.lumawork.ui.theme.AppCard
 @Composable
 internal fun RouteArchiveSheet(
     state: RouteUiState, session: AppSession, offline: Boolean, repository: RouteRepository,
-    onDismiss: () -> Unit, onOdometerChange: (String) -> Unit, onDeleteDay: suspend (String) -> Unit,
+    onDismiss: () -> Unit, onOdometerChange: (String, String) -> Unit, onDeleteDay: suspend (String) -> Unit,
     onDeleteRoute: suspend (String, RouteWorkType) -> Unit,
     embedded: Boolean = false, modifier: Modifier = Modifier, refreshRevision: Int = 0,
     onReportMessage: (String) -> Unit = {},
@@ -97,6 +97,12 @@ internal fun RouteArchiveSheet(
     var odometerOpen by rememberSaveable { mutableStateOf(false) }
     var monthPickerOpen by rememberSaveable { mutableStateOf(false) }
     var gsmOpen by rememberSaveable { mutableStateOf(false) }
+    var archivedStart by remember(session.user.id, monthKey) { mutableStateOf<Int?>(null) }
+    LaunchedEffect(monthKey, gsmOpen) {
+        if (!gsmOpen && monthKey != state.record.date.take(7)) {
+            archivedStart = repository.readOdometer(session, monthKey)
+        }
+    }
     var reportMonth by rememberSaveable { mutableStateOf(monthKey) }
     var reportMessage by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
@@ -259,7 +265,7 @@ internal fun RouteArchiveSheet(
                             Text(month.format(DateTimeFormatter.ofPattern("LLLL yyyy", Locale.forLanguageTag("ru"))).replaceFirstChar(Char::titlecase),
                                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        val value = if (editable) state.record.periodStartOdometer else displayed.firstNotNullOfOrNull { it.reportedPeriodStartOdometer ?: it.periodStartOdometer }
+                        val value = if (editable) state.record.periodStartOdometer else archivedStart ?: displayed.firstNotNullOfOrNull { it.reportedPeriodStartOdometer ?: it.periodStartOdometer }
                         Text(value?.let { "$it км" } ?: "Не задан", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                         if (editable) Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
@@ -354,7 +360,7 @@ internal fun RouteArchiveSheet(
         var draft by rememberSaveable { mutableStateOf(state.odometerText) }
         AlertDialog(onDismissRequest = { odometerOpen = false }, title = { Text("Одометр на начало месяца") },
             text = { AppTextField(draft, { draft = it.filter(Char::isDigit).take(8) }, "Пробег, км", keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number)) },
-            confirmButton = { TextButton(onClick = { onOdometerChange(draft); odometerOpen = false }) { Text("Сохранить") } },
+            confirmButton = { TextButton(onClick = { onOdometerChange(monthKey, draft); odometerOpen = false }) { Text("Сохранить") } },
             dismissButton = { TextButton(onClick = { odometerOpen = false }) { Text("Отмена") } })
     }
     if (monthPickerOpen) RouteMonthPicker(monthKey, onDismiss = { monthPickerOpen = false }, onSelect = {
@@ -364,6 +370,8 @@ internal fun RouteArchiveSheet(
         key(session.user.id, reportMonth) {
             GsmReportDialog(
                 month = reportMonth,
+                currentStart = state.record.periodStartOdometer.takeIf { reportMonth == state.record.date.take(7) },
+                onStartChange = onOdometerChange,
                 session = session,
                 offline = offline,
                 repository = repository,
@@ -380,6 +388,8 @@ internal fun RouteArchiveSheet(
 
 @Composable
 private fun GsmReportDialog(
+    currentStart: Int?,
+    onStartChange: (String, String) -> Unit,
     month: String,
     session: AppSession,
     offline: Boolean,
@@ -388,10 +398,12 @@ private fun GsmReportDialog(
     onDismiss: () -> Unit,
     onSent: (String) -> Unit,
 ) {
+    val defaults = androidx.compose.ui.platform.LocalContext.current.getSharedPreferences("route_defaults", 0)
+    val endKey = "${session.user.id}.end.$month"
     var selectingMonth by rememberSaveable { mutableStateOf(false) }
     var showMileage by rememberSaveable { mutableStateOf(false) }
     var odometer by rememberSaveable { mutableStateOf("") }
-    var endOdometerText by rememberSaveable { mutableStateOf("") }
+    var endOdometerText by rememberSaveable { mutableStateOf(defaults.getString(endKey, "").orEmpty()) }
     var dailyMileage by remember { mutableStateOf(emptyList<GsmReportDayMileage>()) }
     var suggestedStart by rememberSaveable { mutableStateOf<Int?>(null) }
     var inputsLoaded by remember { mutableStateOf(false) }
@@ -426,7 +438,12 @@ private fun GsmReportDialog(
         previewLoadError = null
         loadingMileage = true
         try {
-            applyInputs(repository.reportInputs(session, month, preview), preview)
+            if (!inputsLoaded && odometer.isEmpty()) {
+                val saved = currentStart ?: repository.readOdometer(session, month)
+                odometer = saved?.toString().orEmpty()
+            }
+            val request = GsmMileagePreview(odometer.toIntOrNull().takeUnless { usesSuggestion }, endOdometer)
+            applyInputs(repository.reportInputs(session, month, request), request)
             inputsLoaded = true
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -468,14 +485,22 @@ private fun GsmReportDialog(
                 Text("Выберите месяц и отправьте отчет на почту.")
                 TextButton(onClick = { selectingMonth = true }, enabled = !sending) { Text(month) }
                 GsmMileageField(
-                    odometer, { odometer = it }, "Стартовый одометр, км", fieldsEnabled,
+                    odometer, { value ->
+                        odometer = value
+                        if (value.isEmpty() || value.toIntOrNull() != null) {
+                            onStartChange(month, value)
+                        }
+                    }, "Стартовый одометр, км", fieldsEnabled,
                     placeholder = if (!inputsLoaded && !odometerError && !offline) "Загрузка…" else "Введите пробег",
                 )
                 if (odometerError) Text("Не удалось загрузить одометр. Введите пробег вручную.")
                 if (odometer.isNotEmpty() && startOdometer == null) {
                     Text("Введите значение до 2 147 483 647 км.", color = MaterialTheme.colorScheme.error)
                 }
-                GsmMileageField(endOdometerText, { endOdometerText = it }, "Одометр на конец месяца, км", fieldsEnabled)
+                GsmMileageField(endOdometerText, {
+                    endOdometerText = it
+                    if (it.isEmpty() || it.toIntOrNull() != null) defaults.edit().putString(endKey, it).apply()
+                }, "Одометр на конец месяца, км", fieldsEnabled)
                 val endError = when {
                     endOdometerText.isNotEmpty() && endOdometer == null -> "Введите значение до 2 147 483 647 км."
                     duplicateEnd -> "Одометр за последний день уже указан в разделе «Оценочный пробег». Оставьте одно показание."
@@ -511,7 +536,9 @@ private fun GsmReportDialog(
                 sendError = null
                 scope.launch {
                     try {
-                        onSent(repository.sendGsmReport(session, month, submittedOdometer, endOdometer, usesSuggestion).message)
+                        val result = repository.sendGsmReport(session, month, submittedOdometer, endOdometer, usesSuggestion)
+                        if (currentStart != submittedOdometer) onStartChange(month, submittedOdometer.toString())
+                        onSent(result.message)
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (failure: Exception) {

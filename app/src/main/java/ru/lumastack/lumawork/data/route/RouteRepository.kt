@@ -9,6 +9,7 @@ import ru.lumastack.lumawork.domain.model.AppSession
 import ru.lumastack.lumawork.domain.route.excludesRoute
 import ru.lumastack.lumawork.domain.route.exclusionKey
 import ru.lumastack.lumawork.domain.route.restoringRoute
+import ru.lumastack.lumawork.domain.route.RouteEndpointKind
 import ru.lumastack.lumawork.domain.route.RouteWorkType
 import ru.lumastack.lumawork.domain.route.RouteDayRecord
 import ru.lumastack.lumawork.domain.route.RouteSettings
@@ -78,7 +79,16 @@ class RouteRepository(
                 local.none { it.date == candidate.date && it.workType == candidate.workType &&
                     (it.hasWorkData() || it.sent || it.distanceKm != null || it.hasManualEndpointSelection) } }
                 .forEach { cache.save(session.user.id, it) }
-            defaultRouteDay(date, settings, workType, previousRouteFinishKind(history + acceptedRemote.filter { it.date == date && it.sent }, date, workType, settings, excluded))
+            val (start, finish) = cache.endpointDefaults(session.user.id)
+            fun endpoint(value: String?) = RouteEndpointKind.entries.firstOrNull {
+                it.wireValue == value && settings.address(it).isNotBlank()
+            }
+            val first = endpoint(start) ?: previousRouteFinishKind(
+                history + acceptedRemote.filter { it.date == date && it.sent }, date, workType, settings, excluded
+            )
+            val day = defaultRouteDay(date, settings, workType, first)
+            val last = endpoint(finish) ?: return@withLock day
+            day.copy(stops = day.stops.dropLast(1) + day.stops.last().copy(address = settings.address(last)))
         }
     }
     suspend fun readMonth(session: AppSession, month: String): List<RouteDayRecord> = cache.readMonth(session.user.id, month)

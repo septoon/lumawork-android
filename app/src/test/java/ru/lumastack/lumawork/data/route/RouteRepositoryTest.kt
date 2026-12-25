@@ -17,6 +17,20 @@ class RouteRepositoryTest {
     private val session = AppSession("token", AppUser("user-1", "user@example.com", "user"))
 
     @Test
+    fun `new routes use both endpoint preferences`() = runBlocking {
+        val addresses = RouteSettings("Склад", "Дом")
+        val cache = FakeRouteCache()
+        val repository = RouteRepository(FakeRouteApi(null), cache)
+        val choices = mapOf("home" to "Дом", "warehouse" to "Склад")
+        for ((start, first) in choices) for ((finish, last) in choices) {
+            cache.endpoints = start to finish
+            val day = repository.newDay(session, date, addresses, RouteWorkType.Pos, false)
+            assertEquals(first, day.stops.first().address)
+            assertEquals(last, day.stops.last().address)
+        }
+    }
+
+    @Test
     fun `unsent local draft is never overwritten by refresh`() = runBlocking {
         val draft = defaultRouteDay(date, settings).copy(
             stops = defaultRouteDay(date, settings).stops.mapIndexed { index, stop ->
@@ -87,6 +101,8 @@ private class FakeRouteApi(private val remote: RouteDayRecord?) : RouteApi {
 }
 
 private class FakeRouteCache : RouteCache {
+    var endpoints: Pair<String?, String?> = null to null
+    override fun endpointDefaults(userId: String) = endpoints
     val values = mutableMapOf<Pair<String, String>, RouteDayRecord>()
 
     override suspend fun read(userId: String, date: String, workType: RouteWorkType): RouteDayRecord? = values[userId to date]

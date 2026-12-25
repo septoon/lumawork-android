@@ -219,7 +219,18 @@ class RouteViewModel(
         updateNumber(value, maxLength = 5) { record, number -> record.copy(distanceKm = number) }
     }
 
-    fun updateOdometer(value: String) {
+    fun updateOdometer(value: String) = updateOdometer(state.value.record.date.take(7), value)
+
+    fun updateOdometer(month: String, value: String) {
+        if (month != state.value.record.date.take(7) || state.value.record.sent) {
+            if (month == state.value.record.date.take(7)) {
+                odometerRevision++
+                editRevision++
+                mutableState.update { it.copy(record = it.record.copy(periodStartOdometer = value.toIntOrNull())) }
+            }
+            viewModelScope.launch { persistMutex.withLock { repository.saveOdometer(session, month, value.toIntOrNull()) } }
+            return
+        }
         odometerRevision++
         updateNumber(value, maxLength = 8) { record, number -> record.copy(periodStartOdometer = number) }
         val record = state.value.record

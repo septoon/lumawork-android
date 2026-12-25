@@ -313,6 +313,10 @@ private fun SettingsSectionLabel(title: String) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun RouteSettingsPage(session: AppSession, offline: Boolean, auth: AuthRepository, onBack: () -> Unit) {
+    val defaults = LocalContext.current.getSharedPreferences("route_defaults", 0)
+    val owner = session.user.id
+    var start by rememberSaveable(owner) { mutableStateOf(defaults.getString("$owner.start", "").orEmpty()) }
+    var finish by rememberSaveable(owner) { mutableStateOf(defaults.getString("$owner.finish", "warehouse").orEmpty()) }
     val initial = remember(session.user.id) { RouteSettings.from(session.user.profile) }
     var warehouse by rememberSaveable(session.user.id) { mutableStateOf(initial.warehouseAddress) }
     var home by rememberSaveable(session.user.id) { mutableStateOf(initial.homeAddress) }
@@ -325,7 +329,7 @@ private fun RouteSettingsPage(session: AppSession, offline: Boolean, auth: AuthR
     val homeToWarehouseKm = homeToWarehouseDraft ?: savedProfile?.routeHomeToWarehouseKm.orEmpty()
     val warehouseToHomeKm = warehouseToHomeDraft ?: savedProfile?.routeWarehouseToHomeKm.orEmpty()
     val estimateNonWorkingMileage = estimateDraft ?: (savedProfile?.routeEstimateNonWorkingMileage == true)
-    val validDistances = listOf(roundTripKm, homeToWarehouseKm, warehouseToHomeKm).all(::isValidRouteDistance)
+    val validDistances = (home.isNotBlank() || (start != "home" && finish != "home")) && listOf(roundTripKm, homeToWarehouseKm, warehouseToHomeKm).all(::isValidRouteDistance)
     var lastSettings by remember(session.user.id) { mutableStateOf(initial) }
     LaunchedEffect(session.user.profile) {
         val updated = RouteSettings.from(session.user.profile)
@@ -360,6 +364,7 @@ private fun RouteSettingsPage(session: AppSession, offline: Boolean, auth: AuthR
                             if (updated != profile || mileageUpdate != RouteMileageUpdate()) {
                                 auth.updateProfile(updated, mileageUpdate)
                             }
+                            defaults.edit().putString("$owner.start", start).putString("$owner.finish", finish).apply()
                             onBack()
                         } catch (error: CancellationException) { throw error }
                         catch (error: Exception) { snackbars.showSnackbar(error.message ?: "Не удалось сохранить настройки маршрута.") }
@@ -382,6 +387,18 @@ private fun RouteSettingsPage(session: AppSession, offline: Boolean, auth: AuthR
                     }
                     Text("Введите пробег дня вручную перед отправкой отчёта.", style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            } }
+            item { SettingsSectionLabel("Новые маршруты") }
+            item { SettingsGroup {
+                SettingsToggle("Старт по предыдущему финишу", null, start.isEmpty(), !busy) {
+                    start = if (it) "" else "warehouse"
+                }
+                if (start.isNotEmpty()) SettingsToggle("Старт", if (start == "home") "Дом" else "Склад", start == "home", !busy) {
+                    start = if (it) "home" else "warehouse"
+                }
+                SettingsToggle("Финиш", if (finish == "home") "Дом" else "Склад", finish == "home", !busy) {
+                    finish = if (it) "home" else "warehouse"
                 }
             } }
             item { SettingsSectionLabel("Адреса") }

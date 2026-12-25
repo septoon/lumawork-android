@@ -13,6 +13,7 @@ import ru.lumastack.lumawork.domain.route.RouteWorkType
 import ru.lumastack.lumawork.domain.route.RouteDayRecord
 
 interface RouteCache {
+    fun endpointDefaults(userId: String): Pair<String?, String?> = null to null
     suspend fun read(userId: String, date: String, workType: RouteWorkType = RouteWorkType.Pos): RouteDayRecord?
     suspend fun readQueued(userId: String): List<RouteDayRecord> = emptyList()
     suspend fun readAll(userId: String): List<RouteDayRecord> = emptyList()
@@ -34,6 +35,9 @@ class SharedPreferencesRouteCache(
     private val json: Json,
 ) : RouteCache {
     private val preferences = context.getSharedPreferences(FILE_NAME, Context.MODE_PRIVATE)
+    private val defaults = context.getSharedPreferences("route_defaults", Context.MODE_PRIVATE)
+    override fun endpointDefaults(userId: String) =
+        defaults.getString("$userId.start", null) to defaults.getString("$userId.finish", null)
 
     override suspend fun read(userId: String, date: String, workType: RouteWorkType): RouteDayRecord? = withContext(Dispatchers.IO) {
         preferences.getString(key(userId, workType.storageKey(date)), null)?.let { raw ->
