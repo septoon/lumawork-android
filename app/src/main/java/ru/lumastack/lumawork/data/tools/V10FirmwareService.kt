@@ -42,7 +42,7 @@ internal data class V10Progress(
     val acknowledged: Boolean = false, val durationMs: Long = 0, val app: V10App? = null,
 ) {
     val complete get() = stage == V10Stage.App && written && !active
-    val awaitingConfirmation get() = written && !active && !acknowledged && (stage == V10Stage.Boot || stage == V10Stage.App)
+    val awaitingConfirmation get() = written && !active && !acknowledged
     val status get() = percent?.let { "$message · $it%" } ?: message
 }
 

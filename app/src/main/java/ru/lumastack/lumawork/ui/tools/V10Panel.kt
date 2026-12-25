@@ -2,7 +2,14 @@ package ru.lumastack.lumawork.ui.tools
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import kotlinx.coroutines.delay
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material3.*
@@ -17,14 +24,14 @@ import ru.lumastack.lumawork.data.tools.*
 
 private val V10Stage.instructions get() = when (this) {
     V10Stage.Boot -> "Проверьте маркировку UniTodi V10. Подключите пинпад через USB OTG. При включении часто нажимайте зелёную клавишу до появления системного меню."
-    V10Stage.Vos -> "«UPDATE BOOT SUCC! PLS UPDATE NEW VOS!» — загрузчик записан. Дважды нажмите зелёную клавишу, отключите и снова подключите USB.\n\n«SELF TEST ERROR! PLEASE DOWNLOAD VOS!!» — V10 готов к загрузке ОС. Оставьте кабель подключённым и начните запись VOS."
-    V10Stage.App -> "Оставьте USB подключённым. Если системное меню уже открыто, переходите к записи приложения. Если V10 перезагружается, часто нажимайте зелёную клавишу до появления меню."
+    V10Stage.Vos -> "После переподключения USB дождитесь «SELF TEST ERROR! PLEASE DOWNLOAD VOS!!». Оставьте кабель подключённым и начните запись ОС."
+    V10Stage.App -> "Оставьте USB подключённым. Дождитесь системного меню HOME MENU и начните запись приложения."
 }
 
 private val V10Stage.confirmation get() = when (this) {
-    V10Stage.Boot -> "На корпусе указано UniTodi V10, открыто системное меню."
+    V10Stage.Boot -> "Проверьте маркировку UniTodi V10 и убедитесь, что открыто HOME MENU."
     V10Stage.Vos -> "После ручного переподключения того же V10 на экране появилось «PLEASE DOWNLOAD VOS!!»."
-    V10Stage.App -> "На том же V10 после установки VOS открыто системное меню."
+    V10Stage.App -> "Убедитесь, что на пинпаде открыто системное меню HOME MENU. Во время записи не отключайте USB-кабель."
 }
 
 @Composable
@@ -52,6 +59,7 @@ internal fun V10Panel(model: ToolsViewModel, tools: ToolsUiState, usb: UsbToolsS
     val candidates = usb.devices.filter { it.isV10Candidate() }
     val device = candidates.singleOrNull()
     var confirm by remember(stage, device?.key, state.library.selected) { mutableStateOf(false) }
+    var resumeVos by remember(state.library.selected, stage) { mutableStateOf(false) }
     val connected = device != null && device.key != state.previousKey
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         ToolsStepCard(1, "Пинпад", colors.orange, artwork = R.drawable.tools_unitodi_v10) {
@@ -91,7 +99,13 @@ internal fun V10Panel(model: ToolsViewModel, tools: ToolsUiState, usb: UsbToolsS
                 val previous = V10Stage.entries.find { it.title == last?.firmware?.mode }
                 if (last != null && previous != null && previous != V10Stage.App) {
                     Text("Последняя запись · ${previous.title} · ${toolDate(last.time)}")
-                    TextButton(onClick = { controller.continueAfter(previous) }) { Text("Продолжить на том же пинпаде") }
+                    TextButton(onClick = {
+                        if (previous == V10Stage.Vos) resumeVos = true else controller.continueAfter(previous)
+                    }) { Text("Продолжить на том же пинпаде") }
+                    if (resumeVos && previous == V10Stage.Vos) V10OsInstalledDialog {
+                        resumeVos = false
+                        controller.continueAfter(previous)
+                    }
                 }
             }
         }
@@ -144,7 +158,7 @@ internal fun V10Panel(model: ToolsViewModel, tools: ToolsUiState, usb: UsbToolsS
                             Text(progress.message, color = MaterialTheme.colorScheme.error)
                             Text(when {
                                 !progress.failedBeforeWrite -> "Запись не подтверждена. Проверьте экран V10 и журнал в «Истории» перед повтором."
-                                stage == V10Stage.Vos -> "Запись ОС не начиналась. Если на экране «UPDATE BOOT SUCC!», переподключите USB по инструкции выше. Повторите только этап 2 после появления «PLEASE DOWNLOAD VOS!!»."
+                                stage == V10Stage.Vos -> "Запись ОС не начиналась. Повторите этап 2, когда на экране появится «PLEASE DOWNLOAD VOS!!»."
                                 else -> "Запись файла не начиналась. Проверьте подключение и режим пинпада."
                             })
                         }
@@ -163,10 +177,20 @@ internal fun V10Panel(model: ToolsViewModel, tools: ToolsUiState, usb: UsbToolsS
             }
         }
     }
-    if (confirm && connected && device.hasPermission && editable) AlertDialog(
+    if (confirm && progress?.awaitingConfirmation != true && connected && device.hasPermission && editable) AlertDialog(
         onDismissRequest = { confirm = false },
         title = { Text("Файл ${stage.ordinal + 1} из 3 · ${state.title(stage)}") },
-        text = { Text("${state.file(stage)}\n\n${stage.confirmation}\n\nВо время записи не отключайте кабель.") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                when (stage) {
+                    V10Stage.Boot, V10Stage.App -> V10ScreenImage(R.drawable.v10_home_menu, "HOME MENU")
+                    V10Stage.Vos -> V10ScreenImage(R.drawable.v10_self_test_error, "SELF TEST ERROR! PLEASE DOWNLOAD VOS!!")
+                }
+                Text(stage.confirmation, fontWeight = FontWeight.SemiBold)
+                Text(state.file(stage), style = MaterialTheme.typography.bodySmall)
+                if (stage != V10Stage.App) Text("Во время записи не отключайте кабель.")
+            }
+        },
         confirmButton = { TextButton(onClick = { confirm = false; controller.start(stage, device.key) }) { Text("Начать запись") } },
         dismissButton = { TextButton(onClick = { confirm = false }) { Text("Отмена") } },
     )
@@ -209,4 +233,79 @@ private fun V10FileList(state: V10UiState) {
             }
         }
     }
+}
+
+@Composable
+internal fun V10ScreenImage(resource: Int, description: String) {
+    Image(
+        painter = painterResource(resource),
+        contentDescription = description,
+        modifier = Modifier.fillMaxWidth().height(240.dp),
+        contentScale = ContentScale.Fit,
+    )
+}
+
+@Composable
+internal fun V10OsInstalledDialog(onNext: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = {},
+        title = { Text("ОС установлена") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                V10ScreenImage(R.drawable.v10_home_menu, "HOME MENU")
+                Text("Дважды нажмите зелёную клавишу на пинпаде. Дождитесь появления системного меню HOME MENU и нажмите „Далее“.")
+                Text("Оставьте USB-кабель подключённым.", fontWeight = FontWeight.SemiBold)
+            }
+        },
+        confirmButton = { Button(onClick = onNext) { Text("Далее") } },
+    )
+}
+
+private val bootFrames = listOf(
+    R.drawable.v10_boot_progress_01,
+    R.drawable.v10_boot_progress_02,
+    R.drawable.v10_boot_progress_03,
+    R.drawable.v10_boot_progress_04,
+    R.drawable.v10_boot_progress_05,
+    R.drawable.v10_boot_progress_06,
+)
+
+@Composable
+internal fun V10ReconnectDialog(operationId: String, onDone: () -> Unit) {
+    var step by rememberSaveable(operationId) { mutableIntStateOf(0) }
+    val playing = step < bootFrames.size
+    LaunchedEffect(operationId) {
+        while (step < bootFrames.size) {
+            delay(if (step == bootFrames.lastIndex) 1000L else 700L)
+            step++
+        }
+    }
+    val (image, caption) = when (step - bootFrames.size) {
+        0 -> R.drawable.v10_press_ok_boot to "Нажмите зелёную клавишу"
+        1 -> R.drawable.v10_press_ok_update to "Ещё раз нажмите зелёную клавишу"
+        2 -> R.drawable.v10_boot_success to "Только когда такой экран появится на пинпаде, отсоедините USB-кабель и подключите его заново."
+        3 -> R.drawable.v10_self_test_error to "Дождитесь этого экрана на пинпаде и нажмите «Готово» для перехода к записи ОС VOS."
+        else -> bootFrames[step] to "Пример записи загрузчика. Следите за экраном пинпада."
+    }
+    val last = step == bootFrames.size + 3
+    AlertDialog(
+        onDismissRequest = {},
+        title = { Text("Загрузчик · этап 1 из 3") },
+        text = {
+            key(step) {
+                Column(Modifier.height(384.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    V10ScreenImage(image, "Экран пинпада UniTodi V10")
+                    Text(caption, style = MaterialTheme.typography.bodyMedium, minLines = 5)
+                }
+            }
+        },
+        confirmButton = {
+            Button(enabled = !playing, onClick = { if (last) onDone() else step++ }) {
+                Text(if (last) "Готово" else "Далее")
+            }
+        },
+        dismissButton = {
+            if (step > bootFrames.size) TextButton(onClick = { step-- }) { Text("Назад") }
+        },
+    )
 }

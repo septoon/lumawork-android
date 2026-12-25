@@ -5,7 +5,10 @@ import ru.lumastack.lumawork.ui.theme.AppFormDialog
 import ru.lumastack.lumawork.ui.theme.AppContentHorizontalPadding
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
+import ru.lumastack.lumawork.R
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -186,23 +189,27 @@ fun ToolsRoute(owner: String, token: String, repository: FtpRepository,
         )
     }
     v10.progress?.takeIf { it.awaitingConfirmation }?.let { result ->
-        val reconnect = result.stage == V10Stage.Boot
+        if (result.stage == V10Stage.Boot) {
+            V10ReconnectDialog(result.id) { V10FirmwareService.acknowledge(result) }
+            return@let
+        }
+        if (result.stage == V10Stage.Vos) {
+            V10OsInstalledDialog { V10FirmwareService.acknowledge(result) }
+            return@let
+        }
         val duration = if (v10.durations.size == V10Stage.entries.size) {
             " Время записи файлов — ${v10.durations.values.sum() / 1000} с."
         } else ""
         AlertDialog(
             onDismissRequest = {},
-            title = { Text(if (reconnect) "Переподключите пинпад" else "Прошивка завершена") },
+            title = { Text("Прошивка завершена") },
             text = {
-                Text(if (reconnect) {
-                    "Этап 1 из 3 завершён. Загрузчик записан.\n\n" +
-                        "1. На экране «UPDATE BOOT SUCC! PLS UPDATE NEW VOS!» дважды нажмите зелёную клавишу.\n\n" +
-                        "2. Отсоедините USB-кабель пинпада и подключите его заново.\n\n" +
-                        "3. Дождитесь надписи «SELF TEST ERROR! PLEASE DOWNLOAD VOS!!» и нажмите «Готово».\n\n" +
-                        "После этого разрешите доступ к USB и запустите запись файла 2 из 3 — ОС VOS."
-                } else {
-                    "UniTodi V10 подтвердил запись всех трёх файлов.$duration\n\nДождитесь запуска приложения${result.app?.let { " ${it.version}" }.orEmpty()}. Затем подключите V10 к выключенному MoreFun и включите терминал."
-                })
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    V10ScreenImage(R.drawable.v10_reconnecting, "Переподключение 1/5. Пожалуйста подождите")
+                    Text("Все три файла записаны.${result.app?.let { " Версия APP ${it.version}." }.orEmpty()}$duration")
+                    Text("«Переподключение 1/5» — штатное ожидание подключения к терминалу. Повторная прошивка не требуется.")
+                    Text("Подключите V10 к выключенному MoreFun и включите терминал.")
+                }
             },
             confirmButton = { TextButton(onClick = { V10FirmwareService.acknowledge(result) }) { Text("Готово") } },
         )

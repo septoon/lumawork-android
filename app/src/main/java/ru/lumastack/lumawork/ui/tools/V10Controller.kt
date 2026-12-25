@@ -56,7 +56,11 @@ internal class V10Controller(
                 mutable.update {
                     it.copy(progress = progress, stage = next ?: progress.stage, message = null,
                         durations = if (progress.written) it.durations + (progress.stage to progress.durationMs) else it.durations,
-                        previousKey = if (next != null) progress.key else it.previousKey)
+                        previousKey = when (next) {
+                            V10Stage.Vos -> progress.key
+                            V10Stage.App -> null
+                            else -> it.previousKey
+                        })
                 }
                 if (!progress.active) {
                     usb.scan()
