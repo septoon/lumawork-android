@@ -518,6 +518,9 @@ private fun CompanyLookupDialog(tin: String, session: AppSession, api: RequestRe
     AppFormDialog("Организация • $tin", onDismiss, if (error != null) "Повторить" else "Готово",
         { if (error != null) revision++ else onDismiss() }, confirmEnabled = !loading, errorMessage = error) {
         if (loading) item { CircularProgressIndicator() }
+        if (!loading && error == null && fields.none { it.first == "ИНН" }) {
+            item { ReferenceField("ИНН", tin) }
+        }
         items(fields) { (title, value) -> ReferenceField(title, value) }
     }
 }
@@ -537,7 +540,7 @@ internal fun WarehouseRequestsDialog(terminal: String, repository: SimpleOneRepo
     }
     AppFormDialog("Складские", onDismiss, if (error != null) "Повторить" else "Готово",
         { if (error != null) revision++ else onDismiss() }, confirmEnabled = !loading, errorMessage = error) {
-        item { ReferenceField("ID терминала", terminal) }
+        item { ReferenceField("ID терминала", terminal.substringBefore(',').trim()) }
         if (loading) item { CircularProgressIndicator() }
         if (!loading && error == null && records.isEmpty()) item { Text("Складская заявка не найдена") }
         records.forEach { request ->
@@ -554,8 +557,12 @@ internal fun WarehouseRequestsDialog(terminal: String, repository: SimpleOneRepo
 }
 @Composable private fun ReferenceField(title: String, value: String) {
     if (value.isBlank()) return
-    Column { Text(title, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        SelectionContainer { Text(value, style = MaterialTheme.typography.bodyMedium) } }
+    SelectionContainer {
+        Column {
+            Text(title, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(value, style = MaterialTheme.typography.bodyMedium)
+        }
+    }
 }
 private const val AISINO_DEFAULT = "https://market.evotor.ru/store/apps/43419d26-13cb-4f63-8b52-7ede7dbbc439"
 private const val PAX_DEFAULT = "https://market.evotor.ru/store/apps/834b8dbb-2680-40cd-b1ff-98351f5f32e5#discussion-anchor"

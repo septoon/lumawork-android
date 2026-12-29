@@ -90,7 +90,7 @@ class ClientPersonalCommentsRepository(
         if (offline()) return
         val (task, owner) = refreshes.withLock {
             refreshTask?.let { return@withLock it to false }
-            if (offline() || (!force && lastRefreshed?.let { now() - it < 300_000 } == true)) return
+            if (offline() || (!force && lastRefreshed?.let { now() - it < 15_000 } == true)) return
             CompletableDeferred<Unit>().also { refreshTask = it } to true
         }
         if (!owner) { task.await(); return }

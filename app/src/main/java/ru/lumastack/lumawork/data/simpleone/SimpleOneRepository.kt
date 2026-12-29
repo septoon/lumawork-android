@@ -554,15 +554,16 @@ class SimpleOneRepository(
     suspend fun warehouseRequests(ownerUserId: String, terminalId: String): List<SimpleOneRequest> {
         val session = storedSession(ownerUserId) ?: throw SimpleOneFailure.MissingCredentials
         fun normalize(raw: String) = raw.filter(Char::isLetterOrDigit).uppercase()
-        val target = normalize(terminalId)
-        return api.warehouseRequests(terminalId, session.authKey).filter { request ->
+        val primaryId = terminalId.substringBefore(',').trim()
+        val target = normalize(primaryId)
+        return api.warehouseRequests(primaryId, session.authKey).filter { request ->
             val info = ru.lumastack.lumawork.domain.requests.requestInformation(request)
             val terminal = request.terminalId.ifBlank { info["id терминал"] ?: info["id терминала"].orEmpty() }
             val text = listOf(request.requestType, request.shortDescription, request.assignmentGroup, request.description,
                 request.additionalInformation, request.clientService, request.clientServiceParent, request.tableFields.toString()).joinToString(" ").lowercase()
             val isWarehouse = text.contains("returnequip") || text.contains("return_equip") || text.contains("возврат") ||
                 listOf("город склада", "складская заявка", "складские заявки", "номер принятого оборудования").any(text::contains)
-            isWarehouse && target == normalize(terminal)
+            isWarehouse && target == normalize(terminal.substringBefore(','))
         }.distinctBy { it.id }.sortedByDescending { it.registeredAt }
     }
 

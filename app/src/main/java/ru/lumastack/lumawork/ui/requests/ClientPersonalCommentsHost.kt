@@ -63,6 +63,7 @@ import kotlinx.serialization.json.Json
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import ru.lumastack.lumawork.R
 import ru.lumastack.lumawork.data.requests.ClientPersonalCommentsRepository
 import ru.lumastack.lumawork.data.requests.FileClientPersonalCommentsCache
@@ -123,6 +124,15 @@ fun rememberClientPersonalCommentsController(
     val controller = remember(repository) { ClientPersonalCommentsController(repository, scope) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     SideEffect { controller.offline = offline; controller.records = records }
+    LaunchedEffect(repository, lifecycle, offline) {
+        if (offline) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                repository.refresh({ controller.offline })
+                delay(15_000)
+            }
+        }
+    }
     LaunchedEffect(controller) {
         controller.repository.hydrate()
         controller.repository.snapshot.collect { snapshot ->
