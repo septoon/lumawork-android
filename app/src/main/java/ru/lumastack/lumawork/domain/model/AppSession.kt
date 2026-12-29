@@ -24,7 +24,7 @@ data class AppUser(
         get() {
             if (!isAdminRole) return emptySet()
             val values = adminPermissions
-                ?: return AdminPermission.entries.filterNot { it.rawValue.startsWith("news.") }.toSet()
+                ?: return AdminPermission.entries.filterNot { it.rawValue.startsWith("news.") || it == AdminPermission.ManageCalls }.toSet()
             val permissions = values.mapNotNull(AdminPermission::fromRawValue).toMutableSet()
             if (AdminPermission.EditNews in permissions || AdminPermission.PublishNews in permissions) {
                 permissions += AdminPermission.ViewNews
@@ -52,6 +52,7 @@ enum class AdminPermission(val rawValue: String) {
     CreateImages("images.create"),
     EditImages("images.edit"),
     DeleteImages("images.delete"),
+    ManageCalls("calls.manage"),
     ViewFeedback("feedback.view"),
     ManageFeedback("feedback.manage"),
     ViewNews("news.view"),

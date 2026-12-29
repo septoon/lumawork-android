@@ -81,7 +81,7 @@ import ru.lumastack.lumawork.ui.theme.AppOutlinedButton
 import ru.lumastack.lumawork.ui.theme.AppPanel
 import ru.lumastack.lumawork.ui.theme.AppSurfaces
 
-private enum class AdminSection(val title: String) { Overview("Сводка"), Users("Пользователи"), Images("Изображения"), GsmTemplate("Шаблон ГСМ"), Feedback("Обратная связь") }
+private enum class AdminSection(val title: String) { Overview("Сводка"), Users("Пользователи"), Images("Изображения"), GsmTemplate("Шаблон ГСМ"), Calls("Звонки"), Feedback("Обратная связь") }
 
 data class AdminUiState(
     val snapshot: AdminSnapshot = AdminSnapshot(),
@@ -349,6 +349,7 @@ private fun AdminScreen(session: AppSession, state: AdminUiState, widthClass: Ap
         if (session.user.can(AdminPermission.ViewUsers)) add(AdminSection.Users)
         if (session.user.can(AdminPermission.ViewImages)) add(AdminSection.Images)
         if (session.user.can(AdminPermission.ViewGsmTemplate)) add(AdminSection.GsmTemplate)
+        if (session.user.can(AdminPermission.ManageCalls)) add(AdminSection.Calls)
         if (session.user.can(AdminPermission.ViewFeedback)) add(AdminSection.Feedback)
     }
     val selectedSection = runCatching { AdminSection.valueOf(state.section) }.getOrNull().takeIf { it in sections }
@@ -358,6 +359,10 @@ private fun AdminScreen(session: AppSession, state: AdminUiState, widthClass: Ap
     }
     if (sections.isNotEmpty()) AppHeaderSegments(sections.map { it.title }, sections.indexOf(selectedSection),
         { model.section(sections[it].name) })
+    if (selectedSection == AdminSection.Calls) {
+        ru.lumastack.lumawork.ui.requests.CallEditor(session.token, modifier.fillMaxSize())
+        return
+    }
     AppRefreshContainer(modifier.fillMaxSize().background(background), isRefreshing = state.loading, onRefresh = model::refresh,
         enabled = !state.saving, contentAlignment = Alignment.TopCenter) {
         LazyColumn(
@@ -399,6 +404,7 @@ private fun AdminScreen(session: AppSession, state: AdminUiState, widthClass: Ap
                         }
                     }
                 }
+                AdminSection.Calls -> Unit
                 AdminSection.GsmTemplate -> {
                     item {
                         AdminGsmWinterCoefficientCard(
@@ -567,6 +573,7 @@ private fun AdminPermission.title() = when (this) {
     AdminPermission.CreateImages -> "Добавление изображений"
     AdminPermission.EditImages -> "Изменение изображений"
     AdminPermission.DeleteImages -> "Удаление изображений"
+    AdminPermission.ManageCalls -> "Настройка звонков"
     AdminPermission.ViewFeedback -> "Просмотр обратной связи"
     AdminPermission.ManageFeedback -> "Управление обратной связью"
     AdminPermission.ViewNews -> "Просмотр новостей"

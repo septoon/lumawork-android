@@ -1,0 +1,334 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none';script-src 'unsafe-inline';style-src 'unsafe-inline';base-uri 'none';form-action 'none'">
+<meta name="format-detection" content="telephone=no">
+<title>Настройка звонков</title>
+<style>
+:root{color-scheme:light dark;--card:#fff;--page:#f2f4f6;--ink:#18262a;--line:#d9e1e3;--accent:#146654;--soft:#def4ec}
+@media(prefers-color-scheme:dark){:root{--card:#1a2229;--page:#0e1319;--ink:#f1f6f7;--line:#334048;--accent:#8edec0;--soft:#183e36}}
+*{box-sizing:border-box}
+body{background:var(--page);color:var(--ink);font:15px system-ui;margin:0 auto;max-width:720px;padding:12px 12px 130px}
+section,details{background:var(--card);border-radius:16px;margin:10px 0;padding:14px}
+h2,summary{font-size:17px;font-weight:650;margin:0 0 8px}
+summary{cursor:pointer}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+label{font-size:13px;flex:1 1 120px}
+input,select,button{font:inherit;color:inherit;background:var(--page);border:1px solid var(--line);border-radius:10px;padding:9px;min-height:40px}
+select,input{width:100%;font-size:16px;margin-top:4px}
+button{color:var(--accent);font-weight:600;cursor:pointer}
+button:disabled{opacity:.4}
+input[type=checkbox]{width:20px;height:20px;min-height:20px;accent-color:var(--accent)}
+#result{font:600 16px ui-monospace,monospace;overflow-wrap:anywhere;color:var(--accent)}
+#chain{display:flex;gap:5px;flex-wrap:wrap;padding:10px 0}
+#chain span{background:var(--soft);color:var(--accent);padding:5px 8px;border-radius:8px}
+.block{border-top:1px solid var(--line);padding:12px 0}
+.block.off .options{opacity:.5}
+.options{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+footer{position:fixed;inset:auto 0 0;background:var(--card);padding:10px 12px calc(10px + env(safe-area-inset-bottom));border-top:1px solid var(--line)}
+footer button{flex:1;font-size:14px}
+.primary{background:#176650;color:white}
+#status{font-size:13px;margin-bottom:6px;text-align:center}
+small{display:block;opacity:.78;margin:6px 0;overflow-wrap:anywhere}
+.handle{touch-action:none;cursor:grab;font-size:24px;min-width:38px;text-align:center}
+.drag{outline:2px solid var(--accent)}
+dialog{background:var(--card);color:var(--ink);border-radius:16px;border:1px solid var(--line);max-width:90%}
+</style>
+<section>
+<h2>Шаблоны</h2>
+<div id="revision"></div>
+<small>Разрешённая линия: <b id="line"></b>. Для диапазона укажите начальную позицию и количество цифр.</small>
+<select aria-label="Шаблон" id="routes"></select>
+<div class="row" id="scope"></div>
+<div class="row"><button id="add">Создать копию</button><button id="remove">Удалить шаблон</button></div>
+<small>Тип — код из заявки, например install. Общий шаблон действует для остальных типов. Внутри типа приоритет у выбранного получателя.</small>
+</section>
+<section>
+<h2>Предпросмотр</h2>
+<div id="chain"></div>
+<div id="result" aria-live="polite"></div>
+<details open><summary>Тестовые данные</summary>
+<small>Используйте вымышленные значения. Они остаются на устройстве.</small>
+<div class="row" id="test"></div></details>
+</section>
+<section>
+<h2>Последовательность</h2>
+<small>Перетащите блок за ⠿ или нажмите стрелку. Цифры извлекаются автоматически. Запятая — пауза, точка с запятой — ожидание подтверждения.</small>
+<div id="blocks"></div>
+<button id="append">＋ Добавить блок</button>
+</section>
+<details><summary>История изменений</summary><div id="history"></div></details>
+<button id="reset">Вернуть стандартный шаблон</button>
+<button id="reload">Загрузить заново</button>
+<footer><div role="status" id="status">Загрузка…</div><div class="row">
+<button id="draft">Сохранить черновик</button><button id="apply" class="primary">Применить</button>
+</div></footer>
+<dialog id="confirm"><p id="question"></p><div class="row"><button id="cancel">Отмена</button><button class="primary" id="yes">Подтвердить</button></div></dialog>
+<script>
+'use strict'
+const $ = id => document.getElementById(id)
+const sources = {fixed:'Номер или код',pause:'Пауза',tid:'TID',suts:'SUTSPROD',number:'Номер SimpleOne',model:'Модель терминала',pos:'Оборудование POS',pin:'Оборудование Pin Pad',recipient:'Код получателя'}
+const recipients = {'*':'Все получатели','1':'ТСП','2':'Координатор'}
+const labels = {draft:'Черновик',apply:'Применение',reset:'Стандарт',rollback:'Откат'}
+const sample = {type:'install',recipient:'1',tid:'Y0123456,F0765432',suts:'SUTSPROD-10001234',number:'INC-0001234',model:'V10',pos:'POS-0012',pin:'PIN-0034'}
+let state, config, selected = 0, busy = false, dirty = false
+const route = () => config.routes[selected]
+const clone = value => JSON.parse(JSON.stringify(value))
+
+function node(parent, tag, text) {
+    const element = document.createElement(tag)
+    if (text !== undefined) element.textContent = text
+    parent.append(element)
+    return element
+}
+function button(parent, text, click) {
+    const b = node(parent,'button',text)
+    b.onclick = click
+    return b
+}
+function field(parent, object, key, name, choices, change, limits) {
+    const label = node(parent,'label',name)
+    const input = node(label, choices ? 'select' : 'input')
+    if (choices) {
+        for (const [id,title] of Object.entries(choices)) input.add(new Option(title,id))
+    } else if (limits) {
+        input.type = 'number'
+        input.min = limits[0]
+        input.max = limits[1]
+        input.inputMode = 'numeric'
+    }
+    input.value = object[key]
+    input.oninput = () => {
+        object[key] = limits ? Number(input.value) : input.value
+        if (object !== sample) dirty = true
+        if (change) change()
+        preview()
+    }
+    return input
+}
+
+function renderBlock(block, fields) {
+    if (block.source === 'pause') return block.symbol.repeat(block.pauses)
+    let raw = block.source === 'fixed' ? block.value : fields[block.source]
+    if (block.source === 'suts') raw = raw.trim()
+    if (block.source === 'tid') {
+        raw = raw.split(',').map(x=>x.trim()).filter(x=>x.toUpperCase().startsWith(block.match.toUpperCase()))[block.index-1]
+    }
+    const digits = (raw || '').replace(/[^0-9]/g,'')
+    if (!digits || digits.length > 64) throw Error('Нет цифр для поля «'+sources[block.source]+'»')
+    let value = digits
+    if (block.mode !== 'all') {
+        const offset = block.mode === 'last' ? digits.length-block.count : block.mode === 'range' ? block.start-1 : 0
+        if (offset < 0 || offset+block.count > digits.length) throw Error('Недостаточно цифр в поле «'+sources[block.source]+'»')
+        value = digits.slice(offset,offset+block.count)
+    }
+    return block.prefix + value.padStart(block.pad,'0') + block.suffix
+}
+
+function validate() {
+    const keys = new Set()
+    for (const r of config.routes) {
+        const key = r.type+':'+r.recipient
+        if (!/^(?:[*]|[A-Za-z0-9_-]{1,40})$/.test(r.type) || keys.has(key)) throw Error('Укажите уникальные тип и получателя')
+        keys.add(key)
+        const active = r.blocks.filter(b=>b.enabled)
+        const line = active[0]
+        if (active.length < 3 || line.source !== 'fixed' || line.value !== state.standard.routes[0].blocks[0].value ||
+            line.prefix || line.suffix || line.pad || line.mode !== 'all' || active[1].source !== 'pause' || active.at(-1).source === 'pause')
+            throw Error('Проверьте линию, паузу и код в шаблоне '+key)
+        let size = 0
+        for (const b of r.blocks) {
+            if (![b.value,b.prefix,b.suffix].every(x=>/^[0-9]{0,16}$/.test(x)) || !/^[A-Za-z0-9]{0,16}$/.test(b.match))
+                throw Error('Проверьте цифры и префикс TID')
+            for (const [k,min,max] of [['count',1,64],['start',1,64],['index',1,32],['pad',0,32],['pauses',1,5]]) {
+                if (!Number.isInteger(b[k]) || b[k]<min || b[k]>max) throw Error('Значение за пределами диапазона')
+            }
+            if (!b.enabled) continue
+            if (b.source === 'pause') { size += b.pauses; continue }
+            const available = b.source === 'fixed' ? b.value.length : b.source === 'recipient' ? 1 : 64
+            const count = b.mode === 'all' ? available : b.count
+            if (!count || count+(b.mode === 'range'?b.start-1:0)>available) throw Error('Проверьте диапазон в '+key)
+            size += Math.max(count,b.pad)+b.prefix.length+b.suffix.length
+        }
+        if (size>160) throw Error('Слишком длинная последовательность')
+    }
+    if (!keys.has('*:*')) throw Error('Нужен общий шаблон')
+}
+
+function preview() {
+    if (!state) return
+    $('chain').replaceChildren()
+    let error = ''
+    try { validate() } catch (e) { error = e.message }
+    $('draft').disabled = $('apply').disabled = busy || !!error
+    $('status').textContent = error || (dirty ? 'Есть несохранённые изменения' : 'Версия '+state.version)
+    try {
+        if (error) throw Error(error)
+        if (!/^SUTSPROD-[0-9]{4,}$/.test(sample.suts.trim())) throw Error('Проверьте SUTSPROD')
+        const t = sample.type, d = sample.recipient
+        const r = [[t,d],[t,'*'],['*',d],['*','*']].map(([type,recipient])=>
+            config.routes.find(x=>x.type===type && x.recipient===recipient)).find(Boolean)
+        const parts = r.blocks.filter(b=>b.enabled).map(b=>renderBlock(b,sample))
+        for (const part of parts) node($('chain'),'span',part)
+        $('result').textContent = parts.join('')
+    } catch (e) { $('result').textContent = e.message }
+}
+
+function move(from,to) {
+    const list = route().blocks
+    if (to < 0 || to >= list.length || to === from) return
+    list.splice(to,0,list.splice(from,1)[0])
+    dirty = true
+    draw()
+}
+function draw() {
+    const list = route().blocks
+    $('blocks').replaceChildren()
+    list.forEach((b,i)=>{
+        const card = node($('blocks'),'div')
+        card.className = b.enabled ? 'block' : 'block off'
+        const row = node(card,'div')
+        row.className = 'row'
+        const handle = node(row,'span','⠿')
+        handle.className = 'handle'
+        handle.onpointerdown = e => {
+            handle.setPointerCapture(e.pointerId)
+            card.classList.add('drag')
+        }
+        handle.onpointermove = e => {
+            if (!handle.hasPointerCapture(e.pointerId)) return
+            if (e.clientY < 70 || e.clientY > innerHeight-100) window.scrollBy(0,e.clientY<70?-20:20)
+        }
+        handle.onpointercancel = () => card.classList.remove('drag')
+        handle.onpointerup = e => {
+            card.classList.remove('drag')
+            const target = document.elementFromPoint(e.clientX,e.clientY)?.closest('.block')
+            if (target) move(i,Array.from($('blocks').children).indexOf(target))
+        }
+        const check = node(row,'input')
+        check.type = 'checkbox'
+        check.checked = b.enabled
+        check.setAttribute('aria-label','Включить блок '+(i+1))
+        check.onchange = () => { b.enabled = check.checked; dirty = true; draw() }
+        node(row,'strong',sources[b.source])
+        button(row,'↑',()=>move(i,i-1)).disabled = i===0
+        button(row,'↓',()=>move(i,i+1)).disabled = i===list.length-1
+        button(row,'×',()=>{list.splice(i,1);dirty=true;draw()})
+        const options = node(card,'div')
+        options.className = 'options'
+        field(options,b,'source','Источник',sources,draw)
+        const num = (key,label,min,max) => field(options,b,key,label,null,null,[min,max])
+        if (b.source === 'pause') {
+            field(options,b,'symbol','Символ',{',':'Пауза (,)',';':'Ожидание (;)'})
+            num('pauses','Повторы',1,5)
+            return
+        }
+        if (b.source === 'fixed') field(options,b,'value','Цифры')
+        if (b.source === 'tid') {
+            field(options,b,'match','Префикс TID')
+            num('index','№ среди совпадений',1,32)
+        }
+        field(options,b,'mode','Цифры',{all:'Все',first:'Первые',last:'Последние',range:'Диапазон'},draw)
+        if (b.mode==='range') num('start','С позиции (от 1)',1,64)
+        if (b.mode!=='all') num('count','Количество',1,64)
+        const more = node(card,'details')
+        node(more,'summary','Префикс, нули и суффикс')
+        field(more,b,'prefix','Перед цифрами')
+        field(more,b,'pad','Дополнить нулями до',null,null,[0,32])
+        field(more,b,'suffix','После цифр')
+        if (b.prefix || b.suffix || b.pad) more.open=true
+    })
+    $('append').disabled = list.length>=32
+    preview()
+}
+function routes() {
+    $('routes').replaceChildren()
+    for (const [i,r] of config.routes.entries()) {
+        $('routes').add(new Option((r.type==='*'?'Все типы':r.type)+' · '+recipients[r.recipient], i))
+    }
+    $('routes').value = selected
+}
+function show() {
+    routes()
+    $('scope').replaceChildren()
+    const r = route()
+    const updateRemoval = () => { $('remove').disabled = r.type==='*' && r.recipient==='*' }
+    field($('scope'),r,'type','Тип заявки (* — все)',null,()=>{sample.type=r.type==='*'?'install':r.type;routes();updateRemoval();tests()})
+    field($('scope'),r,'recipient','Получатель',recipients,()=>{sample.recipient=r.recipient==='*'?'1':r.recipient;routes();updateRemoval();tests()})
+    sample.type = r.type==='*'?'install':r.type
+    if (r.recipient!=='*') sample.recipient=r.recipient
+    $('add').disabled = config.routes.length>=24
+    updateRemoval()
+    tests()
+    draw()
+}
+function tests() {
+    $('test').replaceChildren()
+    for (const key of Object.keys(sample)) {
+        field($('test'),sample,key,key==='type'?'Тип заявки':sources[key],key==='recipient'?{'1':'ТСП','2':'Координатор'}:null)
+    }
+}
+function confirmAction(text,fn) {
+    $('question').textContent=text
+    $('yes').onclick=()=>{$('confirm').close();fn()}
+    $('confirm').showModal()
+}
+async function exchange(action,target) {
+    if (busy || (action && !state)) return
+    busy = true
+    document.body.inert=true
+    $('status').textContent='Обновление…'
+    try {
+        const cmd = action ? {action,version:state.version,target} : null
+        if (action==='draft' || action==='apply') { validate();cmd.config=config }
+        const payload=cmd?JSON.stringify(cmd):''
+        const raw=window.Calls ? window.Calls.exchange(payload) : await window.webkit.messageHandlers.calls.postMessage(payload)
+        const response=JSON.parse(raw)
+        if ('status' in response) throw Error(String(response.status))
+        state=response
+        $('routes').disabled=$('reset').disabled=false
+        if ($('line')) $('line').textContent=state.standard.routes[0].blocks[0].value
+        config=clone(state.config)
+        dirty=false
+        selected=0
+        $('revision').textContent='Применено: v'+state.active+(state.active!==state.version?' · Черновик v'+state.version:'')
+        $('history').replaceChildren()
+        for (const row of state.history) {
+            const item=node($('history'),'div')
+            const [name,id]=row.action.split(':')
+            node(item,'small','v'+row.version+' · '+labels[name]+(id?' к v'+id:'')+' · '+new Date(row.createdAt).toLocaleString()+' · '+row.actorId)
+            button(item,'Откатить к v'+row.version,()=>confirmAction('Применить версию '+row.version+'?',()=>exchange('rollback',row.version)))
+        }
+        busy=false
+        show()
+        if (action) $('status').textContent=action==='draft'?'Черновик сохранён':'Шаблон применён'
+    } catch(e) {
+        const code=String(e.message||e)
+        $('status').textContent=code.includes('409')?'Версия изменилась. Загрузите заново.':code.includes('403')?'Нет права настройки':code.includes('400')?'Проверьте блоки шаблонов':'Ошибка загрузки. Повторите попытку.'
+    } finally { busy=false;document.body.inert=false }
+}
+$('routes').onchange=e=>{selected=Number(e.target.value);show()}
+$('add').onclick=()=>{
+    const copy=clone(route())
+    copy.type=''
+    config.routes.push(copy)
+    selected=config.routes.length-1
+    dirty=true
+    show()
+}
+$('remove').onclick=()=>{config.routes.splice(selected,1);selected=0;dirty=true;show()}
+$('append').onclick=()=>{
+    route().blocks.push({...state.standard.routes[0].blocks[2],value:''})
+    dirty=true
+    draw()
+}
+$('cancel').onclick=()=>$('confirm').close()
+$('draft').onclick=()=>exchange('draft')
+$('apply').onclick=()=>confirmAction('Применить шаблоны для всех инженеров?',()=>exchange('apply'))
+$('reset').onclick=()=>confirmAction('Применить стандартную схему для всех типов?',()=>exchange('reset'))
+$('reload').onclick=()=>dirty?confirmAction('Заменить местные изменения серверной версией?',()=>exchange()):exchange()
+for (const id of ['draft','apply','reset','add','remove','append','routes']) $(id).disabled=true
+exchange()
+</script>
+</html>

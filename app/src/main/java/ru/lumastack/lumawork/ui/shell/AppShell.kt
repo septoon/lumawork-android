@@ -582,7 +582,7 @@ private fun AppTopBar(
         },
         actions = {
             val actionSlot = when (destination) {
-                AppDestination.Wiki -> Modifier.widthIn(min = 48.dp)
+                AppDestination.Wiki, AppDestination.Requests -> Modifier.widthIn(min = 48.dp)
                 AppDestination.Fuel -> Modifier.width(96.dp) // Two 48 dp actions: map and overflow.
                 else -> Modifier.width(48.dp)
             }

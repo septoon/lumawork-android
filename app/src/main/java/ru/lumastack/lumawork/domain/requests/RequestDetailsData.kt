@@ -82,7 +82,7 @@ class RequestDetailsData(val request: SimpleOneRequest) {
     val showsChatQuestions = installType.lowercase() in listOf("fiscal_pos", "universal_pos")
     val showsEvotorDrivers = installType == "intel_pin"
     private val vendor get() = first(value("Производитель устанавливаемого ТО", "Терминал вендора POS")).vendorText()
-    private val model get() = first(value("Модель устанавливаемого ТО"), request.terminalModel, value("Модель POS-терминала", "Модель POS", "Модель терминала"))
+    val model get() = first(value("Модель устанавливаемого ТО"), request.terminalModel, value("Модель POS-терминала", "Модель POS", "Модель терминала"))
     private val serial = value("Оборудование POS")
     private val pinSerial = value("Оборудование Pin Pad")
     private val pinModel get() = value("Модель PIN-Pad", "Модель PINPad", "Модель Пин-Пада")

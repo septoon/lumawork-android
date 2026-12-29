@@ -137,6 +137,10 @@ internal fun RequestsDetailContent(request: SimpleOneRequest, state: SimpleOneUi
     var companyTIN by rememberSaveable(request.id) { mutableStateOf<String?>(null) }
     var historyPresented by rememberSaveable(request.id) { mutableStateOf(false) }
     val historyTerminal = request.terminalId.ifBlank { data.value("ID терминал", "ID терминала") }
+    var callSettings by remember { mutableStateOf(CallService.cached(context)) }
+    LaunchedEffect(session.token, request.id) {
+        callSettings = CallService.refresh(context, session.token)
+    }
     var browser by remember(request.id) { mutableStateOf<Pair<String, String>?>(null) }
     val copy: (String) -> Unit = { text ->
         (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Заявка", text))
@@ -164,9 +168,54 @@ internal fun RequestsDetailContent(request: SimpleOneRequest, state: SimpleOneUi
         }
     }
     AppHeaderActions(title = { RequestLoadingTitle(state.isDetailLoading) }) {
-        IconButton(onClick = { historyPresented = true },
-            enabled = state.isAuthorized && normalizeHistoryTerminalId(historyTerminal).isNotEmpty()) {
-            Icon(RequestDetailIcons.History, "История выездов")
+        val fields = mapOf("number" to request.number, "model" to data.model,
+            "pos" to data.value("Оборудование POS"), "pin" to data.value("Оборудование Pin Pad"))
+        val external = listOf(request.incomingNumber, data.value("Номер заявки Мультикарты"), request.shortDescription)
+            .firstOrNull { it.trim().matches(Regex("SUTSPROD-[0-9]{4,}")) }
+        val numbers = CallRecipient.entries.associateWith { recipient ->
+            external?.let { multicardNumber(historyTerminal, it, recipient, data.type, fields, callSettings) }
+        }
+        val tint = MaterialTheme.colorScheme.primary
+        Row(Modifier.background(AppSurfaces.card, RoundedCornerShape(50)), verticalAlignment = Alignment.CenterVertically) {
+            if (numbers.values.any { it != null }) {
+                var expanded by remember(request.id, external, historyTerminal) { mutableStateOf(false) }
+                fun dial(recipient: CallRecipient) {
+                    expanded = false
+                    val number = numbers[recipient] ?: return
+                    val uri = android.net.Uri.parse("tel:$number")
+                    if (uri.schemeSpecificPart == number) {
+                        try {
+                            context.startActivity(Intent(Intent.ACTION_DIAL, uri))
+                            return
+                        } catch (_: android.content.ActivityNotFoundException) {
+                            // No dialer installed.
+                        } catch (_: SecurityException) {
+                            // Dialer access restricted.
+                        }
+                    }
+                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    clipboard.setPrimaryClip(ClipData.newPlainText("Телефон", number))
+                    notice = "Номер скопирован. Вставьте его в звонилку и проверьте паузы перед звонком."
+                }
+                Box {
+                    IconButton(onClick = { expanded = true }) {
+                        Icon(Icons.Filled.Call, "Позвонить", Modifier.size(22.dp), tint)
+                    }
+                    DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
+                        if (numbers[CallRecipient.Merchant] != null) {
+                            DropdownMenuItem(text = { Text("Звонок в ТСП") }, onClick = { dial(CallRecipient.Merchant) })
+                        }
+                        if (numbers[CallRecipient.Coordinator] != null) {
+                            DropdownMenuItem(text = { Text("Звонок координатору") }, onClick = { dial(CallRecipient.Coordinator) })
+                        }
+                    }
+                }
+                VerticalDivider(Modifier.height(18.dp), color = tint.copy(alpha = .25f))
+            }
+            IconButton(onClick = { historyPresented = true },
+                enabled = state.isAuthorized && normalizeHistoryTerminalId(historyTerminal).isNotEmpty()) {
+                Icon(RequestDetailIcons.History, "История выездов", Modifier.size(22.dp), tint)
+            }
         }
     }
     val personalComment = remember(request, comments, comments.comments) { comments.commentFor(request) }
