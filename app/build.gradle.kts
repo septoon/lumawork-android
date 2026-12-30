@@ -139,6 +139,7 @@ android {
 }
 
 dependencies {
+    implementation("org.maplibre.gl:android-sdk:13.0.2")
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.runtime.compose)

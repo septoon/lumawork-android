@@ -634,6 +634,8 @@ internal object RequestDetailIcons {
     }.build()
 }
 
+internal val LocalRequestAddressMaps = androidx.compose.runtime.staticCompositionLocalOf { true }
+
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 internal fun Modifier.requestAddressActions(address: String): Modifier {
@@ -650,7 +652,8 @@ internal fun Modifier.requestAddressActions(address: String): Modifier {
         }
     }
     var showMap by remember(address) { mutableStateOf(false) }
-    if (showMap) {
+    val allowMaps = LocalRequestAddressMaps.current
+    if (allowMaps && showMap) {
         val url = "https://yandex.ru/maps/".toHttpUrl().newBuilder()
             .addQueryParameter("text", normalizedClosedAddress(address, forMap = true)).addQueryParameter("z", "16").build()
         HomeRouteBrowser(url.toString()) { showMap = false }
@@ -662,7 +665,7 @@ internal fun Modifier.requestAddressActions(address: String): Modifier {
             clipboard.setPrimaryClip(ClipData.newPlainText("Адрес", address))
             copied = true
         },
-        onLongClickLabel = "Открыть Яндекс Карты",
-        onLongClick = { showMap = true },
+        onLongClickLabel = if (allowMaps) "Открыть Яндекс Карты" else null,
+        onLongClick = if (allowMaps) ({ showMap = true }) else null,
     )
 }

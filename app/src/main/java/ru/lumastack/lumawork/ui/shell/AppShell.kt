@@ -563,7 +563,7 @@ private fun AppTopBar(
                         selectedIndex = RouteWorkType.entries.indexOf(routeState.record.workType),
                         onSelect = { routeModel.selectWorkType(RouteWorkType.entries[it]) })
                 }
-                destination == AppDestination.Requests &&
+                destination == AppDestination.Requests && content?.title == null &&
                     (requestsState.isAuthorized || requestsState.isOffline) && requestsState.selectedRequest == null -> {
                     AppSegmentedControl(
                         titles = RequestsMode.entries.map { it.title },

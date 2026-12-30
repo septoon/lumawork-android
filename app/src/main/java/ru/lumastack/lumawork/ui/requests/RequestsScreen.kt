@@ -106,6 +106,8 @@ fun RequestsScreen(
     widthClass: AppWidthClass,
     actions: RequestsActions,
     modifier: Modifier = Modifier,
+    mapOwner: String = "",
+    warehouseAddress: String? = null,
     toolbar: @Composable () -> Unit = {},
     personalComment: @Composable (SimpleOneRequest) -> Unit = {},
     onOpenTerminal: (String) -> Unit = {},
@@ -114,6 +116,8 @@ fun RequestsScreen(
     },
 ) {
     val selected = state.selectedRequest.takeIf { state.isAuthorized }
+    var mapOpen by remember(mapOwner, state.isAuthorized, state.mode) { mutableStateOf(false) }
+    val active = if (state.mode == RequestsMode.Active) activeResults(state) else null
     val listState = rememberLazyGridState()
     val savedLists = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     val showsDetailPane = widthClass == AppWidthClass.Expanded && selected != null
@@ -137,7 +141,18 @@ fun RequestsScreen(
                     loadingText = if (state.isRestoringClosedArchive) "Открываю локальный архив…" else state.closedSyncProgressText)
             }
             }
-        } else RequestsListContent(state, listWidthClass, actions, listState, personalComment, onOpenTerminal)
+        } else RequestsListContent(state, requireNotNull(active), listWidthClass, actions, listState, personalComment, onOpenTerminal,
+            onMap = { mapOpen = true })
+    }
+    if (mapOpen && active != null) {
+        Box(modifier.fillMaxSize()) {
+            RequestsMapScreen(active.visible, mapOwner, warehouseAddress, selected == null, { mapOpen = false }) { request ->
+                RequestCard(request, false, { actions.onOpenRequest(request) }, onOpenTerminal, personalComment,
+                    compact = false, isHydrating = request.id in state.hydratingRequestIds)
+            }
+            if (selected != null) Surface(Modifier.fillMaxSize()) { detail(selected) }
+        }
+        return
     }
     Column(modifier.fillMaxSize()) {
         if (selected == null || widthClass == AppWidthClass.Expanded) toolbar()
@@ -156,22 +171,18 @@ fun RequestsScreen(
 @Composable
 private fun RequestsListContent(
     state: SimpleOneUiState,
+    results: ActiveRequestsIndex.Result,
     widthClass: AppWidthClass,
     actions: RequestsActions,
     gridState: LazyGridState,
     personalComment: @Composable (SimpleOneRequest) -> Unit = {},
     onOpenTerminal: (String) -> Unit = {},
+    onMap: () -> Unit,
 ) {
     val columns = when (widthClass) {
         AppWidthClass.Compact -> 1
         AppWidthClass.Medium -> 2
         AppWidthClass.Expanded -> 2
-    }
-    val index = remember(state.activeRequests, state.sortOrder) {
-        ActiveRequestsIndex(state.activeRequests, state.sortOrder)
-    }
-    val results = remember(index, state.searchQuery, state.statusFilter) {
-        index.query(state.searchQuery, state.statusFilter)
     }
     val visibleRequests = results.visible
     var manualRefresh by remember { mutableStateOf(false) }
@@ -189,7 +200,7 @@ private fun RequestsListContent(
     ) {
         if (state.isAuthorized && !state.isRefreshingActive && visibleRequests.isEmpty()) {
             Column(Modifier.fillMaxSize().padding(horizontal = AppContentHorizontalPadding, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                RequestsSearchAndFilters(state, results, actions)
+                RequestsSearchAndFilters(state, results, actions, onMap)
                 if (state.snapshot.updatedAtEpochMillis == null && !state.isOffline) {
                     AppButton(onClick = actions.onRefreshActive) { Text("Загрузить активные заявки") }
                 }
@@ -212,7 +223,7 @@ private fun RequestsListContent(
             }
 
             item(key = "search-and-filters", span = { GridItemSpan(maxLineSpan) }) {
-                RequestsSearchAndFilters(state, results, actions)
+                RequestsSearchAndFilters(state, results, actions, onMap)
             }
 
             if (visibleRequests.isEmpty()) {
@@ -255,49 +266,63 @@ internal fun ActiveRequestsEmptyState(modifier: Modifier = Modifier) {
 }
 
 @Composable
+private fun activeResults(state: SimpleOneUiState): ActiveRequestsIndex.Result {
+    val index = remember(state.activeRequests, state.sortOrder) {
+        ActiveRequestsIndex(state.activeRequests, state.sortOrder)
+    }
+    return remember(index, state.searchQuery, state.statusFilter) {
+        index.query(state.searchQuery, state.statusFilter)
+    }
+}
+
+@Composable
 private fun RequestsSearchAndFilters(
     state: SimpleOneUiState,
     results: ActiveRequestsIndex.Result,
     actions: RequestsActions,
+    onMap: () -> Unit,
 ) {
     var statusMenuExpanded by remember { mutableStateOf(false) }
     val counts = results.counts
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (state.mode == RequestsMode.Active) {
-            Box {
-                TextButton(onClick = { statusMenuExpanded = true },
-                    contentPadding = PaddingValues(vertical = 4.dp)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        Text(state.statusFilter.title, style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
-                        Surface(shape = RoundedCornerShape(50),
-                            color = MaterialTheme.colorScheme.primary.copy(alpha = .12f)) {
-                            Text(results.visible.size.toString(), Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.primary)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) {
+                    TextButton(onClick = { statusMenuExpanded = true },
+                        contentPadding = PaddingValues(vertical = 4.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Text(state.statusFilter.title, style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+                            Surface(shape = RoundedCornerShape(50),
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = .12f)) {
+                                Text(results.visible.size.toString(), Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.primary)
+                            }
+                            Icon(Icons.Default.ArrowDropDown, contentDescription = "Выбрать статус",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        Icon(Icons.Default.ArrowDropDown, contentDescription = "Выбрать статус",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    DropdownMenu(expanded = statusMenuExpanded,
+                        onDismissRequest = { statusMenuExpanded = false }) {
+                        ActiveRequestsStatusFilter.entries.forEach { filter ->
+                            DropdownMenuItem(
+                                text = { Text("${filter.title} · ${counts[filter] ?: 0}") },
+                                trailingIcon = {
+                                    if (state.statusFilter == filter) {
+                                        Icon(Icons.Default.Check, contentDescription = "Выбрано")
+                                    }
+                                },
+                                onClick = {
+                                    actions.onStatusFilterChange(filter)
+                                    statusMenuExpanded = false
+                                },
+                            )
+                        }
                     }
                 }
-                DropdownMenu(expanded = statusMenuExpanded,
-                    onDismissRequest = { statusMenuExpanded = false }) {
-                    ActiveRequestsStatusFilter.entries.forEach { filter ->
-                        DropdownMenuItem(
-                            text = { Text("${filter.title} · ${counts[filter] ?: 0}") },
-                            trailingIcon = {
-                                if (state.statusFilter == filter) {
-                                    Icon(Icons.Default.Check, contentDescription = "Выбрано")
-                                }
-                            },
-                            onClick = {
-                                actions.onStatusFilterChange(filter)
-                                statusMenuExpanded = false
-                            },
-                        )
-                    }
-                }
+                if (state.isAuthorized && !ru.lumastack.lumawork.BuildConfig.LOCAL_ONLY) MapButton(onMap)
             }
         }
         AppTextField(

@@ -2,6 +2,9 @@ package ru.lumastack.lumawork.ui.coordination
 
 import ru.lumastack.lumawork.ui.requests.requestAddressActions
 import ru.lumastack.lumawork.ui.requests.RequestTypeIcons
+import ru.lumastack.lumawork.ui.requests.RequestsMapScreen
+import ru.lumastack.lumawork.ui.requests.ownWarehouse
+import ru.lumastack.lumawork.ui.requests.MapButton
 import ru.lumastack.lumawork.ui.theme.AppContentHorizontalPadding
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -85,6 +88,9 @@ private fun CoordinationRouteContent(owner: String, offline: Boolean, simpleOne:
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
     val user = simpleOne.snapshot.currentUser
+    val canMap = !ru.lumastack.lumawork.BuildConfig.LOCAL_ONLY && state.isAuthorized && simpleOne.isAuthorized && state.selectedEngineerId != null &&
+        state.simpleOneUserId == user?.sysId && !state.isArchiveOpen
+    var mapOpen by remember(state.selectedEngineerId, state.region, canMap) { mutableStateOf(false) }
     // Keep the title when a refresh removes the engineer's last active request.
     val selectedEngineerName = remember(state.selectedEngineerId, state.region, state.simpleOneUserId) {
         coordinationEngineers(state.currentGroup?.requests.orEmpty())
@@ -119,7 +125,7 @@ private fun CoordinationRouteContent(owner: String, offline: Boolean, simpleOne:
                     Icon(painterResource(R.drawable.ic_nav_assignment), "Закрытые заявки группы")
                 }
             })
-    } else if (state.selectedRequest == null && state.selectedEngineerId != null && !state.isArchiveOpen) {
+    } else if (!mapOpen && state.selectedRequest == null && state.selectedEngineerId != null && !state.isArchiveOpen) {
         AppHeaderActions(title = {
             Text(selectedEngineerName, style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -130,9 +136,17 @@ private fun CoordinationRouteContent(owner: String, offline: Boolean, simpleOne:
             }
         }
     }
-    BackHandler(state.selectedRequest != null || state.selectedEngineerId != null || state.isArchiveOpen, model::back)
+    BackHandler(state.selectedRequest != null || (!mapOpen && state.selectedEngineerId != null) || state.isArchiveOpen, model::back)
     Box(modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         val selected = state.selectedRequest
+        if (mapOpen && canMap) {
+            val requests = remember(state.currentGroup, state.selectedEngineerId) { state.engineerRequests }
+            val warehouse = ownWarehouse(session?.user?.profile?.routeWarehouseAddress, user.sysId, requests)
+            RequestsMapScreen(requests, "$owner|${state.simpleOneUserId}", warehouse, selected == null, { mapOpen = false }) {
+                CoordinationRequestCard(it, it.id in state.loadingStatusIds, false, { model.openRequest(it) }, copy)
+            }
+            if (selected != null) Surface(Modifier.fillMaxSize()) {}
+        }
         if (selected != null && session != null && requestsActions != null && comments != null) {
             RequestsDetailContent(selected,
                 simpleOne.copy(isOffline = offline, isAuthorized = state.isAuthorized, isDetailLoading = state.isDetailLoading, detailErrorMessage = state.detailErrorMessage),
@@ -140,6 +154,8 @@ private fun CoordinationRouteContent(owner: String, offline: Boolean, simpleOne:
                 comments, session, simpleOneRepository, json, onOpenTerminal = { terminal = it })
         } else if (selected != null) {
             SimpleOneRequestDetailContent(selected, width, state.isDetailLoading, state.detailErrorMessage, model::back)
+        } else if (mapOpen && canMap) {
+            // The map remains mounted under details to retain its camera and current card.
         } else if (state.isArchiveOpen) {
             holder.SaveableStateProvider("closed-group-${state.simpleOneUserId}-${profileRegion?.name}") {
                 CoordinationGroupClosedContent("$owner-${state.simpleOneUserId}", archiveState, state.isAuthorized, offline, profileRegion,
@@ -158,7 +174,7 @@ private fun CoordinationRouteContent(owner: String, offline: Boolean, simpleOne:
                 else AppRefreshContainer(Modifier.weight(1f), state.isLoading, model::refresh, enabled = !offline) {
                     holder.SaveableStateProvider("active-${state.section}-${state.region}-${state.selectedEngineerId}") {
                         CoordinationActiveContent(state, user?.displayName?.ifBlank { user.username } ?: "Текущий пользователь", width,
-                            offline, model::selectRegion, model::openEngineer, { model.openRequest(it) }, copy)
+                            offline, model::selectRegion, model::openEngineer, { model.openRequest(it) }, copy, { mapOpen = true })
                     }
                 }
             }
@@ -171,7 +187,7 @@ private fun CoordinationRouteContent(owner: String, offline: Boolean, simpleOne:
 
 @Composable
 private fun CoordinationActiveContent(state: CoordinationUiState, userName: String, width: AppWidthClass, offline: Boolean,
-    onRegion: (CoordinationRegion) -> Unit, onEngineer: (String) -> Unit, onRequest: (SimpleOneRequest) -> Unit, copy: (String) -> Unit,
+    onRegion: (CoordinationRegion) -> Unit, onEngineer: (String) -> Unit, onRequest: (SimpleOneRequest) -> Unit, copy: (String) -> Unit, onMap: () -> Unit,
 ) {
     val group = state.currentGroup
     val requests = remember(group?.requests, state.selectedEngineerId) { if (state.selectedEngineerId != null) state.engineerRequests else group?.requests.orEmpty().sortedCoordinationRequests() }
@@ -180,7 +196,10 @@ private fun CoordinationActiveContent(state: CoordinationUiState, userName: Stri
     val returning = state.section == CoordinationSection.ReturnEquipment
     val header: @Composable () -> Unit = {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            CoordinationSummary(state, userName, engineers, detail, onRegion)
+            if (detail && !ru.lumastack.lumawork.BuildConfig.LOCAL_ONLY) Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) { CoordinationSummary(state, userName, engineers, true, onRegion) }
+                MapButton(onMap)
+            } else CoordinationSummary(state, userName, engineers, detail, onRegion)
             if (offline) Text("Сохранённые данные. Для обновления подключитесь к сети.", style = MaterialTheme.typography.bodySmall)
             listOfNotNull(state.errorMessage, state.statusErrorMessage).distinct().forEach { error ->
                 Text(error, color = MaterialTheme.colorScheme.error)

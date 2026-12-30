@@ -55,6 +55,8 @@ private fun RequestsRouteContent(session: AppSession, repository: SimpleOneRepos
     var terminal by rememberSaveable { mutableStateOf<String?>(null) }
     Box(Modifier.fillMaxSize()) {
     RequestsScreen(state, widthClass, actions,
+        mapOwner = session.user.id + "|" + (state.snapshot.currentUser?.sysId ?: state.snapshot.sessionFingerprint),
+        warehouseAddress = session.user.profile?.routeWarehouseAddress,
         toolbar = { RequestsToolbar(state, actions, comments) },
         personalComment = { request ->
             val key = "${request.id}|${request.sysUpdatedAt}"
