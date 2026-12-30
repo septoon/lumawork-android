@@ -445,8 +445,10 @@ private fun AppDrawerShell(
         androidx.compose.ui.platform.LocalDensity.current.fontScale) != ru.lumastack.lumawork.ui.adaptive.AppWidthClass.Compact
     val scope = rememberCoroutineScope()
 
+    val overlay = header.content?.overlay == true
     ModalNavigationDrawer(
         drawerState = drawerState,
+        gesturesEnabled = !overlay,
         scrimColor = ru.lumastack.lumawork.ui.theme.AppSurfaces.scrim,
         drawerContent = {
             ModalDrawerSheet(drawerState = drawerState, modifier = Modifier.width(320.dp),
@@ -491,6 +493,7 @@ private fun AppDrawerShell(
                     )
                 },
             ) { padding ->
+                CompositionLocalProvider(LocalOverlayPadding provides padding) {
                 contentStateHolder.SaveableStateProvider(selected.name) {
                     DestinationContent(
                         destination = selected,
@@ -524,8 +527,9 @@ private fun AppDrawerShell(
                         onAssistantSection = { assistantSection = it },
                         requestedFtpPath = requestedFtpPath,
                         onRequestedFtpPath = { requestedFtpPath = it },
-                        modifier = Modifier.padding(padding).consumeWindowInsets(padding),
+                        modifier = if (overlay) Modifier else Modifier.padding(padding).consumeWindowInsets(padding),
                     )
+                }
                 }
             }
         }
@@ -576,7 +580,8 @@ private fun AppTopBar(
             }
         },
         navigationIcon = {
-            Box(Modifier.width(48.dp), contentAlignment = Alignment.Center) {
+            Box(Modifier.width(48.dp).then(if (content?.overlay == true) Modifier.background(
+                MaterialTheme.colorScheme.surface.copy(alpha = .9f), CircleShape) else Modifier), contentAlignment = Alignment.Center) {
                 if (back != null) AppBackButton(back) else AppMenuButton(onOpenNavigation)
             }
         },

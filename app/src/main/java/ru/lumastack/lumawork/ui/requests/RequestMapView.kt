@@ -34,6 +34,15 @@ import org.maplibre.geojson.FeatureCollection
 import org.maplibre.geojson.Point
 import ru.lumastack.lumawork.ui.theme.LocalAppDarkTheme
 
+// Tile bursts use their own bounded connection pool. A stalled stream must not block all visible tiles.
+private val mapTransport by lazy {
+    ru.lumastack.lumawork.appHttpBuilder()
+        .protocols(listOf(okhttp3.Protocol.HTTP_1_1))
+        .dispatcher(okhttp3.Dispatcher().apply { maxRequests = 6; maxRequestsPerHost = 4 })
+        .readTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
+        .build()
+}
+
 private fun RequestPoint.location() = LatLng(latitude, longitude)
 private fun RequestPoint.feature() = Feature.fromGeometry(Point.fromLngLat(longitude, latitude))
 private fun collection(features: List<Feature>) = FeatureCollection.fromFeatures(features)
@@ -92,6 +101,7 @@ internal fun RequestMapView(controller: RequestMapController, pins: List<Request
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val view = remember(context) {
         MapLibre.getInstance(context.applicationContext)
+        org.maplibre.android.module.http.HttpRequestUtil.setOkHttpClient(mapTransport)
         MapView(context, MapLibreMapOptions.createFromAttributes(context).textureMode(true)).apply {
             onCreate(null)
             addOnDidFailLoadingMapListener { controller.failed = true }
@@ -141,7 +151,8 @@ internal class RequestMapController {
     private var dark: Boolean? = null
     private var pins = emptyList<RequestPin>()
     private var warehouse: RequestPoint? = null
-    private var selected: String? = null
+    var selected: String? = null
+        private set
     private var location: RequestPoint? = null
     private var onSelect: (List<String>) -> Unit = {}
     private var images = emptyMap<PinIcon, Bitmap>()
@@ -238,8 +249,9 @@ internal class RequestMapController {
         val target = map ?: return
         val viewport = view ?: return
         val projected = target.projection.toScreenLocation(point.location())
-        if (projected.y > viewport.height * .33f || projected.y < 0 || projected.x !in 0f..viewport.width.toFloat()) {
-            projected.y += viewport.height * .26f
+        val centerY = viewport.height * .38f
+        if (projected.y !in viewport.height * .32f..viewport.height * .43f || projected.x !in 0f..viewport.width.toFloat()) {
+            projected.y += viewport.height / 2f - centerY
             target.easeCamera(CameraUpdateFactory.newLatLng(target.projection.fromScreenLocation(projected)), 240)
         }
     }
@@ -253,7 +265,7 @@ internal class RequestMapController {
         here = null
         view?.removeCallbacks(timeout)
         view?.postDelayed(timeout, 15_000)
-        val url = "https://tiles.openfreemap.org/styles/" + if (night) "dark" else "liberty"
+        val url = "asset://request-map/ofm-" + (if (night) "dark" else "liberty") + ".json"
         target.setStyle(url) { style ->
             if (map !== target || dark != night) return@setStyle
             failed = false
@@ -313,7 +325,7 @@ internal class RequestMapController {
         fun inset(dp: Int, limit: Int) = minOf((dp * scale).toInt(), limit / 3)
         val update = if (points.size == 1) CameraUpdateFactory.newLatLngZoom(points.first(), 16.0)
             else CameraUpdateFactory.newLatLngBounds(LatLngBounds.Builder().includes(points).build(),
-                inset(42, viewport.width), inset(116, viewport.height),
+                inset(42, viewport.width), inset(180, viewport.height),
                 inset(72, viewport.width), inset(64, viewport.height))
         if (didFit) target.animateCamera(update) else target.moveCamera(update)
         didFit = true

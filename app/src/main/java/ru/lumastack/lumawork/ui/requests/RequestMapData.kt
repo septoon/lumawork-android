@@ -18,6 +18,15 @@ internal data class RequestPoint(val latitude: Double, val longitude: Double) {
         (latitude != 0.0 || longitude != 0.0)
 
     companion object {
+        fun api(fields: Map<String, String>): RequestPoint? {
+            fun value(english: String, russian: String) = fields.entries.singleOrNull {
+                val name = it.key.trim().lowercase()
+                name == english || name == russian
+            }?.value?.trim()?.replace(',', '.')?.toDoubleOrNull()
+            return RequestPoint(value("latitude", "широта") ?: return null,
+                value("longitude", "долгота") ?: return null).takeIf { it.valid }
+        }
+
         fun parse(value: String?): RequestPoint? {
             val parts = value?.split(',')?.takeIf { it.size == 2 } ?: return null
             return RequestPoint(parts[0].toDoubleOrNull() ?: return null, parts[1].toDoubleOrNull() ?: return null)
@@ -33,7 +42,7 @@ internal fun ownWarehouse(address: String?, user: String?, requests: List<Simple
 
 internal data class MapRequest(
     val id: String, val address: String, val type: String, val key: String,
-    val point: RequestPoint?, val urgent: Boolean = false, val deadline: LocalDateTime? = null,
+    val point: RequestPoint?, val urgent: Boolean = false, val deadline: LocalDateTime? = null, val manual: Boolean = false,
 )
 
 internal data class RequestPin(val id: String, val point: RequestPoint, val icon: PinIcon)
@@ -46,37 +55,54 @@ internal fun urgentPriority(value: String) = value.lowercase().split(wordSeparat
 private val spaces = Regex("\\s+")
 internal fun addressKey(address: String, id: String): String {
     val normalized = normalizedClosedAddress(address, forMap = true).lowercase().trim().replace(spaces, " ")
-    return (if (normalized.isBlank()) "request:$id" else "address:$normalized").encodeUtf8().sha256().hex()
+    return overrideKey(CrimeaAddress.parse(normalized), normalizedKey(normalized, id))
 }
 
-/** Only confirmed positions, never a search result from another platform or a locality centroid. */
-internal class RequestGeocoder(context: Context, private val owner: String) {
-    private val saved = context.getSharedPreferences("request-pins-v1-" + owner.encodeUtf8().sha256().hex(), Context.MODE_PRIVATE)
+private fun overrideKey(address: CrimeaAddress?, legacy: String) =
+    address?.let { ("house:" + it.identity).encodeUtf8().sha256().hex() } ?: legacy
 
-    suspend fun resolve(requests: List<SimpleOneRequest>, warehouse: String?): List<MapRequest> {
-        val keys = mutableMapOf<String, String>()
-        fun key(address: String, id: String) = if (address.isBlank()) addressKey(address, id)
-            else keys.getOrPut(address) { addressKey(address, id) }
-        fun point(key: String) = RequestPoint.parse(saved.getString(key, null))
-        val now = LocalDateTime.now()
-        return buildList {
-            for (request in requests) {
-                currentCoroutineContext().ensureActive()
-                val details = RequestDetailsData(request)
-                val address = request.closedAddress().ifBlank { details.address }
-                val key = key(address, request.id)
-                add(MapRequest(request.id, address, closedRequestTypeTitle(details.type), key, point(key),
-                    urgentPriority(request.priority), details.slaRemaining(now)?.let(now::plus)))
+private fun normalizedKey(normalized: String, id: String) = (if (normalized.isBlank()) "request:$id" else "address:$normalized").encodeUtf8().sha256().hex()
+
+/** Persist only user overrides. Automatic matches follow the installed OSM version. */
+internal class RequestGeocoder(private val context: Context, private val owner: String) {
+    private val saved by lazy {
+        context.getSharedPreferences("request-pins-v1-" + owner.encodeUtf8().sha256().hex(), Context.MODE_PRIVATE)
+    }
+
+    suspend fun resolve(requests: List<SimpleOneRequest>, warehouse: String?): List<MapRequest> =
+        CrimeaAddressIndex(context).use { index ->
+            val parsed = mutableMapOf<String, Pair<String, CrimeaAddress?>>()
+            val matches = mutableMapOf<String, RequestPoint?>()
+            val now = LocalDateTime.now()
+            fun resolveOne(id: String, address: String, type: String, request: SimpleOneRequest? = null,
+                           deadline: LocalDateTime? = null): MapRequest {
+                val (text, parts) = parsed.getOrPut(address) {
+                    val text = normalizedClosedAddress(address, forMap = true).lowercase().trim().replace(spaces, " ")
+                    text to CrimeaAddress.parse(text)
+                }
+                val legacy = normalizedKey(text, id)
+                val key = overrideKey(parts, legacy)
+                val manual = RequestPoint.parse(saved.getString(key, null) ?: saved.getString(legacy, null))
+                val point = manual ?: request?.let { RequestPoint.api(it.tableFields) } ?: run {
+                    if (text !in matches) matches[text] = parts?.let(index::lookup)
+                    matches[text]
+                }
+                return MapRequest(id, address, type, key, point, urgentPriority(request?.priority.orEmpty()), deadline, manual != null)
             }
-            if (!warehouse.isNullOrBlank()) {
-                val key = key(warehouse, WAREHOUSE_ID)
-                add(MapRequest(WAREHOUSE_ID, warehouse, "Склад", key, point(key)))
+            buildList {
+                for (request in requests) {
+                    currentCoroutineContext().ensureActive()
+                    val details = RequestDetailsData(request)
+                    add(resolveOne(request.id, request.closedAddress().ifBlank { details.address },
+                        closedRequestTypeTitle(details.type), request, details.slaRemaining(now)?.let(now::plus)))
+                }
+                if (!warehouse.isNullOrBlank()) add(resolveOne(WAREHOUSE_ID, warehouse, "Склад"))
             }
         }
-    }
 
     fun save(item: MapRequest, point: RequestPoint?) {
         if (owner.isBlank() || point?.valid == false) return
-        saved.edit().putString(item.key, point?.let { "${it.latitude},${it.longitude}" }).apply()
+        val text = normalizedClosedAddress(item.address, forMap = true).lowercase().trim().replace(spaces, " ")
+        saved.edit().remove(normalizedKey(text, item.id)).putString(item.key, point?.let { "${it.latitude},${it.longitude}" }).apply()
     }
 }

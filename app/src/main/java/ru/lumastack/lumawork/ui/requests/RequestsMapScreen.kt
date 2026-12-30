@@ -13,8 +13,6 @@ import androidx.compose.animation.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PageSize
 import androidx.compose.foundation.pager.rememberPagerState
@@ -32,8 +30,6 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -44,6 +40,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.*
 import ru.lumastack.lumawork.domain.simpleone.SimpleOneRequest
+import ru.lumastack.lumawork.ui.shell.LocalOverlayPadding
 import ru.lumastack.lumawork.ui.shell.AppHeaderActions
 import ru.lumastack.lumawork.ui.shell.AppHeaderBackHandler
 import java.time.LocalDateTime
@@ -67,7 +64,7 @@ internal fun RequestsMapScreen(
     var notice by remember { mutableStateOf<String?>(null) }
     val warehouse = warehouseAddress?.trim()?.takeIf { it.isNotBlank() }
     LaunchedEffect(geocoder, requests, warehouse, revision) {
-        rows = withContext(Dispatchers.Default) { geocoder.resolve(requests, warehouse) }
+        rows = withContext(Dispatchers.IO) { geocoder.resolve(requests, warehouse) }
         if (editing !in rows) editing = null
     }
     val depot = remember(rows, warehouse) { rows.find { it.id == WAREHOUSE_ID && it.address == warehouse } }
@@ -102,13 +99,21 @@ internal fun RequestsMapScreen(
     }
     if (visible) {
         AppHeaderBackHandler { if (editing != null) editing = null else if (missingOpen) clear() else close() }
-        AppHeaderActions(title = {
-            Text("Заявки на карте", style = MaterialTheme.typography.titleMedium, maxLines = 1)
+        AppHeaderActions(overlay = true, title = {
+            Text("Заявки на карте", style = MaterialTheme.typography.titleMedium, maxLines = 1,
+                modifier = Modifier.background(MaterialTheme.colorScheme.surface.copy(alpha = .9f), RoundedCornerShape(24.dp))
+                    .padding(horizontal = 12.dp, vertical = 8.dp))
         }) {
             var menu by remember { mutableStateOf(false) }
             Box {
-                IconButton({ menu = true }, enabled = editing == null) { Icon(Icons.Default.Settings, "Фильтры") }
+                FilledTonalIconButton({ menu = true }, enabled = editing == null) { Icon(Icons.Default.Settings, "Фильтры") }
                 DropdownMenu(menu, { menu = false }) {
+                    if (selected.isNotEmpty()) {
+                        DropdownMenuItem({ Text("Уточнить метку заявки") }, {
+                            menu = false
+                            selected.firstOrNull { it.id == controller.selected }?.let(::edit)
+                        })
+                    }
                     depot?.let {
                         DropdownMenuItem({ Text("Показывать склад") }, { showWarehouse = !showWarehouse; clear() },
                             trailingIcon = { Checkbox(showWarehouse, null) })
@@ -128,10 +133,7 @@ internal fun RequestsMapScreen(
     }
     val offline = mapOffline()
     val locate = rememberLocationAction(visible, { controller.center(it, true) }, { notice = it })
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        val panelHeight = minOf(420.dp, maxHeight * .53f)
-        val viewportWidth = maxWidth
-        val width = minOf(480.dp, viewportWidth - if (selected.size > 1) 56.dp else 24.dp)
+    Box(Modifier.fillMaxSize()) {
         RequestMapView(controller, pins, depot?.point.takeIf { showWarehouse }) { ids ->
             if (visible && editing == null) {
                 clear()
@@ -141,91 +143,87 @@ internal fun RequestsMapScreen(
         }
         if (editing != null) Text("+", Modifier.align(Alignment.Center).background(MaterialTheme.colorScheme.surface,
             RoundedCornerShape(6.dp)).padding(horizontal = 6.dp), fontSize = 30.sp)
-        Column(Modifier.align(Alignment.TopCenter).padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            if (offline || controller.failed) {
-                FilledTonalButton(onClick = controller::reload) { Text("Карта недоступна. Проверить сеть и повторить") }
-            }
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
-                if (editing == null && (missing.isNotEmpty() || showWarehouse && depot != null && depot.point == null)) {
-                    FilledTonalButton({ if (missing.isEmpty() && depot != null) edit(depot) else { clear(); missingOpen = true } }) { Text(if (missing.isEmpty()) "Указать склад" else "Без координат · ${missing.size}") }
+        BoxWithConstraints(Modifier.fillMaxSize().padding(LocalOverlayPadding.current)) {
+            val panelHeight = minOf(440.dp, maxHeight * .55f)
+            val viewportWidth = maxWidth
+            Column(Modifier.align(Alignment.TopCenter).padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                if (offline || controller.failed) {
+                    FilledTonalButton(onClick = controller::reload) { Text("Карта недоступна. Проверить сеть и повторить") }
                 }
-                Spacer(Modifier.weight(1f))
-                Column {
-                    FilledTonalIconButton(locate) { Icon(Icons.Default.LocationOn, "Моё местоположение") }
-                    FilledTonalIconButton({ clear(); controller.fit() }) { Icon(androidx.compose.ui.res.painterResource(ru.lumastack.lumawork.R.drawable.ic_requests_map), "Все заявки") }
-                }
-            }
-        }
-        Column(Modifier.align(Alignment.BottomCenter), horizontalAlignment = Alignment.CenterHorizontally) {
-            MapCredits()
-            val item = editing
-            if (item != null) {
-                Surface(shape = RoundedCornerShape(18.dp), modifier = Modifier.padding(8.dp)) {
-                    Column(Modifier.padding(12.dp)) {
-                        Text(item.address.ifBlank { item.id }, fontWeight = FontWeight.SemiBold, maxLines = 3)
-                        Text("Приблизьте карту и наведите прицел на здание", style = MaterialTheme.typography.bodySmall)
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            TextButton({ editing = null }) { Text("Отмена") }
-                            if (item.point != null) TextButton({ confirm(item, null) }) { Text("Снять") }
-                            Button({
-                                val point = controller.confirmedCenter()
-                                if (point == null) notice = "Приблизьте карту до уровня здания." else confirm(item, point)
-                            }) { Text("Сохранить") }
-                        }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+                    if (editing == null && (missing.isNotEmpty() || showWarehouse && depot != null && depot.point == null)) {
+                        FilledTonalButton({
+                            if (missing.isEmpty() && depot != null) edit(depot)
+                            else if (missingOpen) clear()
+                            else { clear(); missingOpen = true }
+                        }) { Text(if (missing.isEmpty()) "Указать склад" else "Без координат · ${missing.size}") }
+                    }
+                    Spacer(Modifier.weight(1f))
+                    Column {
+                        FilledTonalIconButton(locate) { Icon(Icons.Default.LocationOn, "Моё местоположение") }
+                        FilledTonalIconButton({ clear(); controller.fit() }) { Icon(androidx.compose.ui.res.painterResource(ru.lumastack.lumawork.R.drawable.ic_requests_map), "Все заявки") }
                     }
                 }
-            } else if (missingOpen) {
-                Surface(shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)) {
-                    Column(Modifier.height(panelHeight)) {
-                        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text("Без координат · ${missing.size}", Modifier.weight(1f), fontWeight = FontWeight.Bold)
-                            TextButton(::clear) { Text("Закрыть") }
-                        }
-                        LazyColumn(contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            if (showWarehouse && depot != null && depot.point == null) item {
-                                TextButton({ edit(depot) }) { Text("Склад · ${depot.address}") }
-                            }
-                            items(missing, key = { it.id }) { row ->
-                                byId[row.id]?.let { CompositionLocalProvider(LocalRequestAddressMaps provides false) { card(it) } }
-                                TextButton({ edit(row) }) { Text("Указать на карте") }
+            }
+            Column(Modifier.align(Alignment.BottomCenter), horizontalAlignment = Alignment.CenterHorizontally) {
+                val item = editing
+                if (item != null) {
+                    Surface(shape = RoundedCornerShape(18.dp), modifier = Modifier.padding(8.dp)) {
+                        Column(Modifier.padding(12.dp)) {
+                            Text(item.address.ifBlank { item.id }, fontWeight = FontWeight.SemiBold, maxLines = 3)
+                            Text("Приблизьте карту и наведите прицел на здание", style = MaterialTheme.typography.bodySmall)
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                TextButton({ editing = null }) { Text("Отмена") }
+                                if (item.manual) TextButton({ confirm(item, null) }) { Text("Снять") }
+                                Button({
+                                    val point = controller.confirmedCenter()
+                                    if (point == null) notice = "Приблизьте карту до уровня здания." else confirm(item, point)
+                                }) { Text("Сохранить") }
                             }
                         }
                     }
                 }
-            }
-            val showDepot = WAREHOUSE_ID in selection && depot?.point != null && showWarehouse
-            AnimatedVisibility(visible = showDepot || selected.isNotEmpty(),
-                enter = slideInVertically { it } + fadeIn(), exit = slideOutVertically { it } + fadeOut()) {
-                Surface(shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Box(Modifier.fillMaxWidth().height(30.dp).dismissDown(::clear).clickable { clear() }
-                            .semantics { contentDescription = "Закрыть карточку" }, contentAlignment = Alignment.Center) {
-                            Box(Modifier.size(40.dp, 4.dp).background(MaterialTheme.colorScheme.onSurfaceVariant, RoundedCornerShape(50)))
-                        }
-                        if (showDepot) {
-                            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).dismissDown(::clear)) {
+                val showDepot = WAREHOUSE_ID in selection && depot?.point != null && showWarehouse
+                val cards = if (missingOpen) missing else selected
+                AnimatedContent(
+                    targetState = if (showDepot) listOfNotNull(depot) else cards,
+                    transitionSpec = {
+                        (slideInVertically { it } + fadeIn()) togetherWith (slideOutVertically { it } + fadeOut())
+                    },
+                    contentAlignment = Alignment.BottomCenter,
+                    label = "Request cards",
+                ) { pages ->
+                    if (pages.firstOrNull()?.id == WAREHOUSE_ID) {
+                        val row = pages.first()
+                        Surface(Modifier.padding(horizontal = 12.dp), shape = RoundedCornerShape(18.dp)) {
+                            Column(Modifier.fillMaxWidth().padding(16.dp).dismissDown(::clear)) {
                                 Text("Склад", style = MaterialTheme.typography.titleMedium)
-                                Text(depot.address)
-                                TextButton({ edit(depot) }) { Text("Уточнить") }
+                                Text(row.address)
+                                TextButton({ edit(row) }) { Text("Уточнить") }
                             }
-                        } else if (selected.isNotEmpty()) key(selection) {
-                            val pager = rememberPagerState { selected.size }
-                            LaunchedEffect(pager, selected) {
-                                snapshotFlow { pager.settledPage }.collect { controller.highlight(selected.getOrNull(it)?.id) }
+                        }
+                    } else if (pages.isNotEmpty()) {
+                        val width = minOf(480.dp, viewportWidth - if (pages.size > 1) 56.dp else 24.dp)
+                        val pager = rememberPagerState { pages.size }
+                        if (pages == cards && pages.first().point != null) {
+                            LaunchedEffect(pager, pages) {
+                                snapshotFlow { pager.settledPage }.collect { controller.highlight(pages.getOrNull(it)?.id) }
                             }
-                            HorizontalPager(pager, Modifier.heightIn(max = panelHeight).fillMaxWidth(),
-                                pageSize = PageSize.Fixed(width), pageSpacing = 10.dp,
-                                contentPadding = PaddingValues(start = 12.dp, end = viewportWidth - width - 12.dp),
-                                key = { selected[it].id }, verticalAlignment = Alignment.Top) { index ->
-                                val row = selected[index]
-                                Column(Modifier.fillMaxWidth().nestedScroll(rememberCardDismiss(::clear)).verticalScroll(rememberScrollState())) {
-                                    byId[row.id]?.let { CompositionLocalProvider(LocalRequestAddressMaps provides false) { card(it) } }
-                                    TextButton({ edit(row) }) { Text("Уточнить") }
-                                }
+                        }
+                        HorizontalPager(pager, Modifier.heightIn(max = panelHeight).fillMaxWidth(),
+                            pageSize = PageSize.Fixed(width), pageSpacing = 10.dp,
+                            contentPadding = PaddingValues(start = 12.dp, end = viewportWidth - width - 12.dp),
+                            key = { pages[it].id }, verticalAlignment = Alignment.Bottom) { index ->
+                            val row = pages[index]
+                            Column(Modifier.fillMaxWidth().nestedScroll(rememberCardDismiss(::clear)).verticalScroll(rememberScrollState()),
+                                horizontalAlignment = Alignment.CenterHorizontally) {
+                                byId[row.id]?.let { CompositionLocalProvider(LocalRequestAddressMaps provides false) { card(it) } }
+                                if (row.point == null) FilledTonalButton({ edit(row) }) { Text("Указать на карте") }
                             }
                         }
                     }
                 }
+                MapCredits()
             }
         }
     }
@@ -267,10 +265,11 @@ private fun Modifier.dismissDown(close: () -> Unit) = pointerInput(Unit) {
 private fun MapCredits() {
     val uri = androidx.compose.ui.platform.LocalUriHandler.current
     Surface(shape = RoundedCornerShape(10.dp)) {
-        Row(Modifier.padding(4.dp)) {
+        FlowRow(Modifier.padding(4.dp), horizontalArrangement = Arrangement.Center) {
             listOf("OpenFreeMap" to "https://openfreemap.org/", " © OpenMapTiles" to "https://openmaptiles.org/",
-                " © OpenStreetMap" to "https://www.openstreetmap.org/copyright").forEach { (title, link) ->
-                Text(title, Modifier.clickable { uri.openUri(link) }, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
+                " © OpenStreetMap" to "https://www.openstreetmap.org/copyright",
+                " · ODbL" to "https://opendatacommons.org/licenses/odbl/1-0/").forEach { (title, link) ->
+                Text(title, Modifier.clickable { uri.openUri(link) }, fontSize = 10.sp, color = MaterialTheme.colorScheme.primary)
             }
         }
     }

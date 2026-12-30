@@ -36,19 +36,21 @@ internal class AppHeaderContent(
     val title: (@Composable () -> Unit)?,
     val actions: @Composable RowScope.() -> Unit,
     val background: androidx.compose.ui.graphics.Brush? = null,
+    val overlay: Boolean = false,
 )
 
+internal val LocalOverlayPadding = staticCompositionLocalOf { androidx.compose.foundation.layout.PaddingValues(0.dp) }
 internal val LocalAppHeader = staticCompositionLocalOf<AppHeaderState?> { null }
 
 /** Publishes route actions, optionally replacing the shell's default title. */
 @Composable
-fun AppHeaderActions(title: (@Composable () -> Unit)? = null, actions: @Composable RowScope.() -> Unit) {
+fun AppHeaderActions(title: (@Composable () -> Unit)? = null, overlay: Boolean = false, actions: @Composable RowScope.() -> Unit) {
     val header = LocalAppHeader.current ?: return
     val currentTitle by rememberUpdatedState(title)
     val currentActions by rememberUpdatedState(actions)
-    DisposableEffect(header, title != null) {
+    DisposableEffect(header, title != null, overlay) {
         val content = AppHeaderContent(title = if (title != null) ({ currentTitle?.invoke() }) else null,
-            actions = { currentActions() })
+            actions = { currentActions() }, overlay = overlay)
         header.content = content
         onDispose { if (header.content === content) header.content = null }
     }

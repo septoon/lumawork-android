@@ -285,3 +285,6 @@ private val CLOSED_DATE_FORMATS = listOf("yyyy-MM-dd", "dd.MM.yyyy", "MM.dd.yyyy
 private val CLOSED_TIME_FORMAT = DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm", CLOSED_RUSSIAN_LOCALE)
 private val CLOSED_SEARCH_FORMATS = listOf("d MMMM", "d MMMM yyyy", "dd.MM.yy", "dd MM yyyy", "EEEE")
     .map { DateTimeFormatter.ofPattern(it, CLOSED_RUSSIAN_LOCALE) }
+
+internal fun ambiguousMapLocality(name: String): Boolean =
+    localitiesByName[localityKey(name)].orEmpty().size > 1

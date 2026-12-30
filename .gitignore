@@ -48,3 +48,7 @@ __pycache__/
 
 # Shared synthetic work statistics contract fixtures
 !app/src/test/resources/work-statistics-fixtures.json
+
+# Bundled OpenFreeMap styles and public OSM address index.
+!/app/src/main/assets/request-map/ofm-*.json
+!/app/src/main/assets/request-map/crimea-addresses-20261229.sqlite
